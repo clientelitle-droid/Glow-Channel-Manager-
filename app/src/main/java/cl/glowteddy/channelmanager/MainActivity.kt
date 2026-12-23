@@ -1,5 +1,4 @@
 package cl.glowteddy.channelmanager
-
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
@@ -8,203 +7,62 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import android.widget.*
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
-data class Channel(val name: String, val url: String, val category: String, val language: String)
-
-class MainActivity : Activity() {
-    private val bg = Color.rgb(9, 13, 24)
-    private val panel = Color.rgb(17, 25, 42)
-    private val mint = Color.rgb(66, 245, 197)
-    private val muted = Color.rgb(151, 166, 190)
-    private val channels = mutableListOf<Channel>()
-    private lateinit var statusTitle: TextView
-    private lateinit var statusDetail: TextView
-    private lateinit var channelArea: LinearLayout
-    private lateinit var searchBox: EditText
-    private val openList = 4101
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        window.statusBarColor = bg
-        window.navigationBarColor = bg
-        setContentView(buildScreen())
-    }
-
-    private fun buildScreen(): View {
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(22), dp(20), dp(24))
-            setBackgroundColor(bg)
-        }
-        content.addView(label("GLOW / CHANNEL MANAGER", 12, mint, true))
-        content.addView(label("Centro de control IPTV", 26, Color.WHITE, true).apply { setPadding(0, dp(10), 0, dp(4)) })
-        content.addView(label("Administra tu lista sin modificar el archivo original.", 14, muted, false))
-        val status = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            setBackgroundColor(panel)
-        }
-        status.addView(label("ESTADO DE LA LISTA", 11, mint, true))
-        statusTitle = label("Listo para importar una lista", 18, Color.WHITE, true).apply { setPadding(0, dp(8), 0, dp(4)) }
-        statusDetail = label("Selecciona un archivo M3U o M3U8 desde tu teléfono.", 13, muted, false)
-        status.addView(statusTitle)
-        status.addView(statusDetail)
-        content.addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(22) })
-        content.addView(sectionTitle("HERRAMIENTAS"))
-        content.addView(actionButton("＋  Importar lista M3U / M3U8") { choosePlaylist() })
-        content.addView(sectionTitle("CANALES IMPORTADOS"))
-        searchBox = EditText(this).apply {
-            hint = "Buscar nombre, categoría o idioma"
-            setHintTextColor(muted)
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            setSingleLine(true)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setBackgroundColor(panel)
-            addTextChangedListener(object : android.text.TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { renderChannels() }
-                override fun afterTextChanged(s: android.text.Editable?) {}
-            })
-        }
-        content.addView(searchBox, LinearLayout.LayoutParams(-1, dp(48)))
-        channelArea = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(channelArea)
-        content.addView(sectionTitle("SEGURIDAD"))
-        content.addView(label("• Se importa una copia de lectura\n• El archivo original permanece intacto\n• Sin anuncios ni servicios en segundo plano", 13, muted, false))
-        renderChannels()
-        return ScrollView(this).apply { isFillViewport = true; setBackgroundColor(bg); addView(content) }
-    }
-
-    private fun choosePlaylist() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "text/plain", "application/octet-stream"))
-        }
-        startActivityForResult(intent, openList)
-    }
-
-    @Deprecated("Document picker callback supports Android 5")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != openList || resultCode != RESULT_OK) return
-        val uri: Uri = data?.data ?: return
-        try {
-            contentResolver.openInputStream(uri)?.use { stream ->
-                val raw = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText()
-                channels.clear()
-                channels.addAll(parseM3u(raw))
-                statusTitle.text = channels.size.toString() + " canales cargados"
-                statusDetail.text = (uri.lastPathSegment ?: "Lista importada") + " • " +
-                    channels.map { it.category }.distinct().size + " categorías"
-                searchBox.setText("")
-                renderChannels()
-                toast(if (channels.isEmpty()) "No se encontraron canales válidos." else "Lista importada correctamente.")
-            } ?: toast("No se pudo abrir el archivo.")
-        } catch (e: Exception) {
-            toast("Error al leer el archivo: " + (e.localizedMessage ?: "formato no válido"))
-        }
-    }
-
-    private fun parseM3u(raw: String): List<Channel> {
-        val result = mutableListOf<Channel>()
-        var name = ""
-        var group = "Sin categoría"
-        var language = ""
-        for (rawLine in raw.removePrefix("\uFEFF").lineSequence()) {
-            val line = rawLine.trim()
-            if (line.isEmpty()) continue
-            if (line.startsWith("#EXTINF", true)) {
-                val comma = line.indexOf(',')
-                val meta = if (comma >= 0) line.substring(0, comma) else line
-                name = if (comma >= 0) line.substring(comma + 1).trim() else attr(meta, "tvg-name")
-                group = attr(meta, "group-title").ifBlank { "Sin categoría" }
-                language = attr(meta, "tvg-language")
-            } else if (!line.startsWith("#") && (line.startsWith("http://", true) ||
-                    line.startsWith("https://", true) || line.startsWith("rtmp://", true) || line.startsWith("rtsp://", true))) {
-                val channelName = name.ifBlank { "Canal " + (result.size + 1) }
-                result.add(Channel(channelName, line, group, detectLanguage(channelName, group, language)))
-                name = ""
-                group = "Sin categoría"
-                language = ""
-            }
-        }
-        return result
-    }
-
-    private fun attr(text: String, key: String): String {
-        val pattern = "(?:^|\\s)" + Regex.escape(key) + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s]*))"
-        val match = Regex(pattern, RegexOption.IGNORE_CASE).find(text) ?: return ""
-        return (match.groups[1]?.value ?: match.groups[2]?.value ?: match.groups[3]?.value ?: "").trim()
-    }
-
-    private fun detectLanguage(name: String, group: String, metadata: String): String {
-        if (metadata.isNotBlank()) return metadata
-        val value = (name + " " + group).lowercase(Locale.ROOT)
-        return when {
-            listOf("español", "spanish", "latino", "chile", "mexico", "argentina", "es-").any { value.contains(it) } -> "Español (estimado)"
-            listOf("english", "eng", "usa", "uk").any { value.contains(it) } -> "Inglés (estimado)"
-            listOf("portugu", "brasil", "brazil").any { value.contains(it) } -> "Portugués (estimado)"
-            listOf("français", "french", "francia").any { value.contains(it) } -> "Francés (estimado)"
-            else -> "No identificado"
-        }
-    }
-
-    private fun renderChannels() {
-        if (!::channelArea.isInitialized) return
-        channelArea.removeAllViews()
-        val query = if (::searchBox.isInitialized) searchBox.text.toString().trim().lowercase(Locale.ROOT) else ""
-        val filtered = channels.filter {
-            query.isEmpty() || it.name.lowercase(Locale.ROOT).contains(query) ||
-                it.category.lowercase(Locale.ROOT).contains(query) || it.language.lowercase(Locale.ROOT).contains(query)
-        }
-        if (channels.isEmpty()) {
-            channelArea.addView(label("Todavía no hay canales. Importa un archivo para comenzar.", 13, muted, false).apply { setPadding(0, dp(14), 0, dp(8)) })
-            return
-        }
-        channelArea.addView(label("Mostrando " + filtered.size + " de " + channels.size, 12, muted, true).apply { setPadding(0, dp(10), 0, dp(6)) })
-        filtered.take(500).forEachIndexed { index, channel ->
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                setBackgroundColor(panel)
-            }
-            card.addView(label((index + 1).toString() + ". " + channel.name, 14, Color.WHITE, true))
-            card.addView(label(channel.category + " • " + channel.language, 12, mint, false).apply { setPadding(0, dp(4), 0, dp(4)) })
-            card.addView(label(channel.url, 10, muted, false))
-            channelArea.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-        }
-        if (filtered.size > 500) channelArea.addView(label("Se muestran los primeros 500 resultados para mantener fluida la pantalla.", 12, muted, false))
-    }
-
-    private fun sectionTitle(value: String) = label(value, 11, mint, true).apply { setPadding(0, dp(24), 0, dp(10)) }
-    private fun label(value: String, size: Int, color: Int, bold: Boolean) = TextView(this).apply {
-        text = value
-        textSize = size.toFloat()
-        setTextColor(color)
-        if (bold) typeface = Typeface.DEFAULT_BOLD
-    }
-    private fun actionButton(value: String, action: () -> Unit) = Button(this).apply {
-        text = value
-        textSize = 14f
-        isAllCaps = false
-        setTextColor(Color.WHITE)
-        setBackgroundColor(panel)
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(14), dp(10), dp(14), dp(10))
-        layoutParams = LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(8) }
-        setOnClickListener { action() }
-    }
-    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+data class Channel(val name:String,val url:String,val category:String,val language:String,var check:String="Sin comprobar",var latencyMs:Long=-1L)
+class MainActivity:Activity(){
+ private val bg=Color.rgb(9,13,24); private val panel=Color.rgb(17,25,42); private val mint=Color.rgb(66,245,197); private val muted=Color.rgb(151,166,190)
+ private val channels= mutableListOf<Channel>(); private val pool=Executors.newFixedThreadPool(8); private val done=AtomicInteger(0)
+ private lateinit var statusTitle:TextView; private lateinit var statusDetail:TextView; private lateinit var channelArea:LinearLayout; private lateinit var searchBox:EditText; private lateinit var verifyButton:Button
+ @Volatile private var running=false; private var generation=0; private val picker=4101
+ override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);window.statusBarColor=bg;window.navigationBarColor=bg;setContentView(screen())}
+ override fun onDestroy(){generation++;pool.shutdownNow();super.onDestroy()}
+ private fun screen():View{
+  val root=LinearLayout(this).apply{orientation=1;setPadding(dp(18),dp(22),dp(18),dp(24));setBackgroundColor(bg)}
+  root.addView(txt("GLOW / CHANNEL MANAGER",12,mint,true));root.addView(txt("Centro de control IPTV",25,Color.WHITE,true));root.addView(txt("Verifica y organiza una copia de tu lista.",14,muted,false))
+  val panelBox=LinearLayout(this).apply{orientation=1;setPadding(dp(14),dp(14),dp(14),dp(14));setBackgroundColor(panel)}
+  panelBox.addView(txt("ESTADO DE LA LISTA",11,mint,true));statusTitle=txt("Listo para importar",18,Color.WHITE,true);statusDetail=txt("Importa una lista M3U/M3U8.",13,muted,false);panelBox.addView(statusTitle);panelBox.addView(statusDetail);root.addView(panelBox,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(18)})
+  root.addView(section("HERRAMIENTAS"));root.addView(button("＋ Importar M3U / M3U8"){pick()})
+  verifyButton=button("◎ Verificar online / offline"){verify()};verifyButton.isEnabled=false;root.addView(verifyButton)
+  root.addView(button("⧉ Mostrar duplicados"){duplicates()})
+  root.addView(section("CANALES"));searchBox=EditText(this).apply{hint="Buscar nombre, categoría, idioma o estado";setHintTextColor(muted);setTextColor(Color.WHITE);textSize=14f;setSingleLine(true);setPadding(dp(12),dp(8),dp(12),dp(8));setBackgroundColor(panel);addTextChangedListener(object:android.text.TextWatcher{override fun beforeTextChanged(s:CharSequence?,st:Int,c:Int,a:Int){};override fun onTextChanged(s:CharSequence?,st:Int,b:Int,c:Int){render()};override fun afterTextChanged(s:android.text.Editable?){}})}
+  root.addView(searchBox,LinearLayout.LayoutParams(-1,dp(48)));channelArea=LinearLayout(this).apply{orientation=1};root.addView(channelArea)
+  root.addView(section("QUÉ COMPRUEBA"));root.addView(txt("Online = respuesta HTTP 2xx/3xx. Offline = error HTTP o conexión fallida. RTMP/RTSP se marcan no compatibles. La respuesta HTTP no demuestra que haya imagen ni sonido. Máximo 8 pruebas simultáneas; nunca elimina canales.",13,muted,false))
+  render();return ScrollView(this).apply{isFillViewport=true;setBackgroundColor(bg);addView(root)}
+ }
+ private fun pick(){val i=Intent(Intent.ACTION_OPEN_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="*/*";putExtra(Intent.EXTRA_MIME_TYPES,arrayOf("audio/x-mpegurl","application/vnd.apple.mpegurl","text/plain","application/octet-stream"))};startActivityForResult(i,picker)}
+ @Deprecated("Document picker callback")
+ override fun onActivityResult(req:Int,res:Int,data:Intent?){super.onActivityResult(req,res,data);if(req!=picker||res!=RESULT_OK)return;val uri=data?.data?:return
+  try{contentResolver.openInputStream(uri)?.use{stream->generation++;running=false;channels.clear();channels.addAll(parse(stream.bufferedReader(Charsets.UTF_8).readText()));statusTitle.text=channels.size.toString()+" canales cargados";statusDetail.text=channels.map{it.category}.distinct().size.toString()+" categorías";searchBox.setText("");verifyButton.isEnabled=channels.isNotEmpty();verifyButton.text="◎ Verificar online / offline";render();toast("Lista importada")}?:toast("No se pudo abrir")}catch(e:Exception){toast("Error al leer: "+(e.localizedMessage?:"archivo no válido"))}
+ }
+ private fun parse(raw:String):List<Channel>{val out=mutableListOf<Channel>();var name="";var group="Sin categoría";var lang=""
+  for(rawLine in raw.removePrefix("\uFEFF").lineSequence()){val line=rawLine.trim();if(line.isEmpty())continue
+   if(line.startsWith("#EXTINF",true)){val comma=extComma(line);val meta=if(comma>=0)line.substring(0,comma)else line;name=if(comma>=0)line.substring(comma+1).trim()else attr(meta,"tvg-name");group=attr(meta,"group-title").ifBlank{"Sin categoría"};lang=attr(meta,"tvg-language")}
+   else if(!line.startsWith("#")&&(line.startsWith("http://",true)||line.startsWith("https://",true)||line.startsWith("rtmp://",true)||line.startsWith("rtsp://",true))){val n=name.ifBlank{"Canal "+(out.size+1)};out.add(Channel(n,line,group,language(n,group,lang)));name="";group="Sin categoría";lang=""}
+  };return out
+ }
+ private fun extComma(s:String):Int{var q:Char?=null;for(i in s.indices){val c=s[i];if((c=='"'||c=='\\'')&&(q==null||q==c))q=if(q==null)c else null else if(c==','&&q==null)return i};return -1}
+ private fun attr(s:String,k:String):String{val p="(?:^|\\s)"+Regex.escape(k)+"\\s*=\\s*(?:\\"([^\\"]*)\\"|'([^']*)'|([^\\s]*))";val m=Regex(p,RegexOption.IGNORE_CASE).find(s)?:return "";return(m.groups[1]?.value?:m.groups[2]?.value?:m.groups[3]?.value?:"").trim()}
+ private fun language(n:String,g:String,m:String):String{if(m.isNotBlank())return m;val v=(n+" "+g).lowercase(Locale.ROOT);return when{listOf("español","spanish","latino","chile","mexico","argentina").any{v.contains(it)}->"Español (estimado)";listOf("english","usa"," uk ").any{v.contains(it)}->"Inglés (estimado)";listOf("portugu","brasil","brazil").any{v.contains(it)}->"Portugués (estimado)";listOf("french","français","francia").any{v.contains(it)}->"Francés (estimado)";else->"No identificado"}}
+ private fun verify(){if(running||channels.isEmpty())return;running=true;val token=++generation;done.set(0);channels.forEach{it.check="En cola";it.latencyMs=-1};verifyButton.isEnabled=false;verifyButton.text="Verificando…";statusTitle.text="Verificando "+channels.size+" canales";statusDetail.text="Hasta 8 conexiones en paralelo";render()
+  channels.forEach{ch->pool.submit{val result=probe(ch.url);if(token==generation)runOnUiThread{ch.check=result.first;ch.latencyMs=result.second;val n=done.incrementAndGet();val on=channels.count{it.check=="Online"};val off=channels.count{it.check=="Offline"};val na=channels.count{it.check=="No compatible"};statusTitle.text="Verificados "+n+" / "+channels.size;statusDetail.text="Online: "+on+" • Offline: "+off+" • No compatibles: "+na;if(n==channels.size){running=false;verifyButton.isEnabled=true;verifyButton.text="↻ Volver a verificar";statusTitle.text="Verificación terminada"};if(n%8==0||n==channels.size)render()}}}
+ }
+ private fun probe(address:String):Pair<String,Long>{if(!address.startsWith("http://",true)&&!address.startsWith("https://",true))return Pair("No compatible",-1)
+  var c:HttpURLConnection?=null;val start=System.nanoTime();return try{c=URL(address).openConnection() as HttpURLConnection;c.requestMethod="GET";c.connectTimeout=6500;c.readTimeout=6500;c.instanceFollowRedirects=true;c.setRequestProperty("Range","bytes=0-0");c.setRequestProperty("User-Agent","GlowChannelManager/0.2");val code=c.responseCode;val ms=(System.nanoTime()-start)/1_000_000;if(code in 200..399)Pair("Online",ms)else Pair("Offline",ms)}catch(_:Exception){Pair("Offline",(System.nanoTime()-start)/1_000_000)}finally{c?.disconnect()}
+ }
+ private fun duplicates(){val counts=channels.groupingBy{it.url.trim().lowercase(Locale.ROOT)}.eachCount();val dup=channels.filter{(counts[it.url.trim().lowercase(Locale.ROOT)]?:0)>1};channelArea.removeAllViews();channelArea.addView(txt("Registros duplicados: "+dup.size,13,mint,true));if(dup.isEmpty())channelArea.addView(txt("No hay duplicados por URL.",13,muted,false));dup.forEach{card(it)}}
+ private fun render(){if(!::channelArea.isInitialized)return;channelArea.removeAllViews();val q=if(::searchBox.isInitialized)searchBox.text.toString().trim().lowercase(Locale.ROOT)else "";val list=channels.filter{q.isEmpty()||it.name.lowercase(Locale.ROOT).contains(q)||it.category.lowercase(Locale.ROOT).contains(q)||it.language.lowercase(Locale.ROOT).contains(q)||it.check.lowercase(Locale.ROOT).contains(q)}
+  if(channels.isEmpty()){channelArea.addView(txt("Importa una lista para comenzar.",13,muted,false));return};channelArea.addView(txt("Mostrando "+list.size+" de "+channels.size,12,muted,true));list.take(500).forEach{card(it)};if(list.size>500)channelArea.addView(txt("Se muestran los primeros 500 para mantener fluida la pantalla.",12,muted,false))
+ }
+ private fun card(ch:Channel){val box=LinearLayout(this).apply{orientation=1;setPadding(dp(10),dp(9),dp(10),dp(9));setBackgroundColor(panel)};box.addView(txt(ch.name,14,Color.WHITE,true));box.addView(txt(ch.category+" • "+ch.language,12,mint,false));val latency=if(ch.latencyMs>=0)" • "+ch.latencyMs+" ms"else"";box.addView(txt(ch.check+latency,12,if(ch.check=="Online")mint else muted,true));box.addView(txt(ch.url,10,muted,false));channelArea.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})}
+ private fun section(s:String)=txt(s,11,mint,true).apply{setPadding(0,dp(22),0,dp(8))}
+ private fun txt(s:String,size:Int,color:Int,bold:Boolean)=TextView(this).apply{text=s;textSize=size.toFloat();setTextColor(color);if(bold)typeface=Typeface.DEFAULT_BOLD}
+ private fun button(s:String,action:()->Unit)=Button(this).apply{text=s;textSize=14f;isAllCaps=false;setTextColor(Color.WHITE);setBackgroundColor(panel);gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(8),dp(12),dp(8));layoutParams=LinearLayout.LayoutParams(-1,dp(52)).apply{topMargin=dp(7)};setOnClickListener{action()}}
+ private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_LONG).show()
+ private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
 }
