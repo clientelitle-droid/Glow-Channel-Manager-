@@ -27,14 +27,14 @@ data class Channel(
 
 class MainActivity:Activity(){
  private val bg=Color.rgb(9,13,24); private val panel=Color.rgb(17,25,42); private val mint=Color.rgb(66,245,197); private val muted=Color.rgb(151,166,190)
- private val channels= mutableListOf<Channel>(); private val pool=Executors.newFixedThreadPool(6); private val io=Executors.newSingleThreadExecutor()
+ private val channels= mutableListOf<Channel>(); private val pool=Executors.newFixedThreadPool(6); private val io=Executors.newSingleThreadExecutor(); private val saveVersion=AtomicInteger(0)
  private lateinit var statusTitle:TextView; private lateinit var statusDetail:TextView; private lateinit var channelArea:LinearLayout; private lateinit var searchBox:EditText; private lateinit var verifyButton:Button
  @Volatile private var running=false; private var generation=0; private val picker=4101
  private val prefs by lazy { getSharedPreferences("glow_channel_manager_state", MODE_PRIVATE) }
  override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);window.statusBarColor=bg;window.navigationBarColor=bg;restoreState();setContentView(screen());if(channels.isNotEmpty()){statusTitle.text=channels.size.toString()+" canales recuperados";statusDetail.text="Se restauró tu sesión guardada.";verifyButton.isEnabled=true;render()}}
  override fun onStop(){saveState();super.onStop()}
  override fun onDestroy(){generation++;pool.shutdownNow();saveState();io.shutdown();super.onDestroy()}
- private fun saveState(async:Boolean=false){val snapshot=channels.map{it.copy(check=if(it.check=="En cola")"Pendiente" else it.check)};val write={try{val a=JSONArray();snapshot.forEach{c->a.put(JSONObject().put("name",c.name).put("url",c.url).put("category",c.category).put("language",c.language).put("check",c.check).put("latency",c.latencyMs))};prefs.edit().putString("channels",a.toString()).commit()}catch(_:Exception){}};if(async){try{io.execute{write()}}catch(_:Exception){}}else write()}
+ private fun saveState(async:Boolean=false){val version=saveVersion.incrementAndGet();val snapshot=channels.map{it.copy(check=if(it.check=="En cola")"Pendiente" else it.check)};val write={if(version==saveVersion.get())try{val a=JSONArray();snapshot.forEach{c->a.put(JSONObject().put("name",c.name).put("url",c.url).put("category",c.category).put("language",c.language).put("check",c.check).put("latency",c.latencyMs))};prefs.edit().putString("channels",a.toString()).commit()}catch(_:Exception){}};if(async){try{io.execute{write()}}catch(_:Exception){}}else write()}
  private fun restoreState(){try{val a=JSONArray(prefs.getString("channels","[]"));for(i in 0 until a.length()){val o=a.getJSONObject(i);channels.add(Channel(o.optString("name"),o.optString("url"),o.optString("category","Sin categoría"),o.optString("language","No identificado"),o.optString("check","Sin comprobar"),o.optLong("latency",-1L)))}}catch(_:Exception){channels.clear()}}
  private fun screen():View{
   val root=LinearLayout(this).apply{orientation=1;setPadding(dp(18),dp(22),dp(18),dp(24));setBackgroundColor(bg)}
