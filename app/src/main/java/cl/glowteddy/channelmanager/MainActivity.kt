@@ -70,16 +70,55 @@ class MainActivity:Activity(){
    .setPositiveButton("Aplicar"){_,_->val from=pick.selectedItem?.toString()?:return@setPositiveButton;val to=newName.text.toString().trim();val l=lang.text.toString().trim();var changed=0;channels.filter{it.category==from}.forEach{c->if(to.isNotBlank())c.category=to;if(l.isNotBlank())c.language=normalizeLanguage(l);changed++};saveState();statusDetail.text="$changed canales actualizados en $from";render();toast("Cambios guardados")}
    .setNegativeButton("Cancelar",null).show()
  }
- private fun verify(){if(running||channels.isEmpty())return;running=true;val token=++generation;if(channels.none{it.check=="En cola"||it.check=="Pendiente"||it.check=="Sin comprobar"})channels.forEach{it.check="En cola";it.latencyMs=-1L};done.set(channels.count{it.check=="Online"||it.check=="Offline"||it.check=="No compatible"});channels.filter{it.check=="En cola"||it.check=="Pendiente"||it.check=="Sin comprobar"}.forEach{it.check="En cola"};verifyButton.isEnabled=false;verifyButton.text="Verificando…";statusTitle.text="Verificando canales";statusDetail.text="Progreso guardado automáticamente";render();val pending=channels.filter{it.check=="En cola"}
+ private fun verify(){
+  if(running||channels.isEmpty())return
+  running=true
+  val token=++generation
+  if(channels.none{it.check=="En cola"||it.check=="Pendiente"||it.check=="Sin comprobar"})channels.forEach{it.check="En cola";it.latencyMs=-1L}
+  channels.filter{it.check=="En cola"||it.check=="Pendiente"||it.check=="Sin comprobar"}.forEach{it.check="En cola"}
+  val pending=channels.filter{it.check=="En cola"}
   if(pending.isEmpty()){running=false;verifyButton.isEnabled=true;verifyButton.text="↻ Volver a verificar";return}
-  pending.forEach{ch->pool.submit{val result=probe(ch.url);if(token==generation)runOnUiThread{ch.check=result.first;ch.latencyMs=result.second;val n=channels.count{it.check=="Online"||it.check=="Offline"||it.check=="No compatible"};val on=channels.count{it.check=="Online"};val off=channels.count{it.check=="Offline"};val na=channels.count{it.check=="No compatible"};statusTitle.text="Verificados $n / ${channels.size}";statusDetail.text="Online: $on • Offline: $off • No compatibles: $na";saveState();if(n==channels.size){running=false;verifyButton.isEnabled=true;verifyButton.text="↻ Volver a verificar";statusTitle.text="Verificación terminada";saveState()};if(n%8==0||n==channels.size)render()}}}
+  verifyButton.isEnabled=false;verifyButton.text="Verificando…"
+  statusTitle.text="Verificando "+channels.count{it.check=="Online"||it.check=="Offline"||it.check=="No compatible"}+" / "+channels.size
+  statusDetail.text="Procesamiento por lotes • máximo 8 conexiones"
+  saveState();render()
+  verifyBatch(token,pending,0)
+ }
+ private fun verifyBatch(token:Int,pending:List<Channel>,start:Int){
+  if(token!=generation||!running)return
+  if(start>=pending.size){
+   running=false;verifyButton.isEnabled=true;verifyButton.text="↻ Volver a verificar"
+   val on=channels.count{it.check=="Online"};val off=channels.count{it.check=="Offline"};val na=channels.count{it.check=="No compatible"}
+   statusTitle.text="Verificación terminada";statusDetail.text="Online: "+on+" • Offline: "+off+" • No compatibles: "+na
+   saveState();render();return
+  }
+  val end=minOf(start+8,pending.size)
+  val batch=pending.subList(start,end)
+  val results=java.util.Collections.synchronizedList(mutableListOf<Pair<Channel,Pair<String,Long>>>())
+  val remaining=AtomicInteger(batch.size)
+  batch.forEach{ch->pool.submit{
+   val result=probe(ch.url)
+   results.add(Pair(ch,result))
+   if(remaining.decrementAndGet()==0){
+    runOnUiThread{
+     if(token!=generation||!running)return@runOnUiThread
+     results.forEach{(channel,res)->channel.check=res.first;channel.latencyMs=res.second}
+     val n=channels.count{it.check=="Online"||it.check=="Offline"||it.check=="No compatible"}
+     val on=channels.count{it.check=="Online"};val off=channels.count{it.check=="Offline"};val na=channels.count{it.check=="No compatible"}
+     statusTitle.text="Verificados "+n+" / "+channels.size
+     statusDetail.text="Online: "+on+" • Offline: "+off+" • No compatibles: "+na
+     saveState();render()
+     verifyBatch(token,pending,end)
+    }
+   }
+  }}
  }
  private fun probe(address:String):Pair<String,Long>{if(!address.startsWith("http://",true)&&!address.startsWith("https://",true))return Pair("No compatible",-1)
   var c:HttpURLConnection?=null;val start=System.nanoTime();return try{c=URL(address).openConnection() as HttpURLConnection;c.requestMethod="GET";c.connectTimeout=6500;c.readTimeout=6500;c.instanceFollowRedirects=true;c.setRequestProperty("Range","bytes=0-0");c.setRequestProperty("User-Agent","GlowChannelManager/0.3");val code=c.responseCode;val ms=(System.nanoTime()-start)/1_000_000;if(code in 200..399)Pair("Online",ms)else Pair("Offline",ms)}catch(_:Exception){Pair("Offline",(System.nanoTime()-start)/1_000_000)}finally{c?.disconnect()}
  }
  private fun duplicates(){val counts=channels.groupingBy{it.url.trim().lowercase(Locale.ROOT)}.eachCount();val dup=channels.filter{(counts[it.url.trim().lowercase(Locale.ROOT)]?:0)>1};channelArea.removeAllViews();channelArea.addView(txt("Registros duplicados: "+dup.size,13,mint,true));if(dup.isEmpty())channelArea.addView(txt("No hay duplicados por URL.",13,muted,false));dup.forEach{card(it)}}
  private fun render(){if(!::channelArea.isInitialized)return;channelArea.removeAllViews();val q=if(::searchBox.isInitialized)searchBox.text.toString().trim().lowercase(Locale.ROOT)else "";val list=channels.filter{q.isEmpty()||it.name.lowercase(Locale.ROOT).contains(q)||it.category.lowercase(Locale.ROOT).contains(q)||it.language.lowercase(Locale.ROOT).contains(q)||it.check.lowercase(Locale.ROOT).contains(q)}
-  if(channels.isEmpty()){channelArea.addView(txt("Importa una lista para comenzar.",13,muted,false));return};channelArea.addView(txt("Mostrando "+list.size+" de "+channels.size+" • "+channels.map{it.category}.distinct().size+" categorías",12,muted,true));list.take(500).forEach{card(it)};if(list.size>500)channelArea.addView(txt("Se muestran los primeros 500 para mantener fluida la pantalla.",12,muted,false))
+  if(channels.isEmpty()){channelArea.addView(txt("Importa una lista para comenzar.",13,muted,false));return};channelArea.addView(txt("Mostrando "+list.size+" de "+channels.size+" • "+channels.map{it.category}.distinct().size+" categorías",12,muted,true));list.take(100).forEach{card(it)};if(list.size>100)channelArea.addView(txt("Se muestran 100 canales para mantener fluida la pantalla. Usa la búsqueda para localizar otros.",12,muted,false))
  }
  private fun card(ch:Channel){val box=LinearLayout(this).apply{orientation=1;setPadding(dp(10),dp(9),dp(10),dp(9));setBackgroundColor(panel)};box.addView(txt(ch.name,14,Color.WHITE,true));box.addView(txt(ch.category+" • "+ch.language,12,mint,false));val latency=if(ch.latencyMs>=0)" • "+ch.latencyMs+" ms"else"";box.addView(txt(ch.check+latency,12,if(ch.check=="Online")mint else muted,true));box.addView(txt(ch.url,10,muted,false));channelArea.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})}
  private fun section(s:String)=txt(s,11,mint,true).apply{setPadding(0,dp(22),0,dp(8))}
