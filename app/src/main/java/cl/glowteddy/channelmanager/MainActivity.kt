@@ -85,37 +85,40 @@ class MainActivity:Activity(){
   statusTitle.text="Verificando "+channels.count{it.check=="Online"||it.check=="Offline"||it.check=="No compatible"}+" / "+channels.size
   statusDetail.text="Procesamiento por lotes • máximo 8 conexiones"
   saveState();render()
-  verifyBatch(token,pending,0)
+  startScanWorkers(token,pending)
  }
- private fun verifyBatch(token:Int,pending:List<Channel>,start:Int){
-  if(token!=generation||!running)return
-  if(start>=pending.size){
-   running=false;verifyButton.isEnabled=true;verifyButton.text="↻ Volver a verificar"
-   val on=channels.count{it.check=="Online"};val off=channels.count{it.check=="Offline"};val na=channels.count{it.check=="No compatible"}
-   statusTitle.text="Verificación terminada";statusDetail.text="Online: "+on+" • Offline: "+off+" • No compatibles: "+na
-   saveState();render();return
-  }
-  val end=minOf(start+6,pending.size)
-  val batch=pending.subList(start,end)
-  val results=java.util.Collections.synchronizedList(mutableListOf<Pair<Channel,Pair<String,Long>>>())
-  val remaining=AtomicInteger(batch.size)
-  batch.forEach{ch->pool.submit{
-   val result=probe(ch.url)
-   results.add(Pair(ch,result))
-   if(remaining.decrementAndGet()==0){
-    runOnUiThread{
-     if(token!=generation||!running)return@runOnUiThread
-     results.forEach{(channel,res)->channel.check=res.first;channel.latencyMs=res.second}
-     val n=channels.count{it.check=="Online"||it.check=="Offline"||it.check=="No compatible"}
-     val on=channels.count{it.check=="Online"};val off=channels.count{it.check=="Offline"};val na=channels.count{it.check=="No compatible"}
-     statusTitle.text="Verificados "+n+" / "+channels.size
-     statusDetail.text="Online: "+on+" • Offline: "+off+" • No compatibles: "+na
-     if(end%24==0)saveState(true)
-     if(end%48==0)render()
-     verifyBatch(token,pending,end)
+ private fun startScanWorkers(token:Int,pending:List<Channel>){
+  val next=AtomicInteger(0)
+  val completed=AtomicInteger(0)
+  val results=java.util.concurrent.ConcurrentLinkedQueue<Pair<Channel,Pair<String,Long>>>()
+  repeat(6){
+   pool.submit{
+    while(token==generation&&running){
+     val index=next.getAndIncrement()
+     if(index>=pending.size)break
+     val channel=pending[index]
+     results.add(Pair(channel,probe(channel.url)))
+     val count=completed.incrementAndGet()
+     if(count%24==0||count==pending.size){
+      runOnUiThread{
+       if(token!=generation)return@runOnUiThread
+       while(true){val item=results.poll()?:break;item.first.check=item.second.first;item.first.latencyMs=item.second.second}
+       val total=completed.get()
+       val on=channels.count{it.check=="Online"};val off=channels.count{it.check=="Offline"};val na=channels.count{it.check=="No compatible"}
+       statusTitle.text="Verificados $total / ${pending.size}"
+       statusDetail.text="Online: $on • Offline: $off • No compatibles: $na"
+       if(total%24==0)saveState(true)
+       if(total%48==0||total==pending.size)render()
+       if(total>=pending.size){
+        running=false;verifyButton.isEnabled=true;verifyButton.text="↻ Volver a verificar"
+        statusTitle.text="Verificación terminada"
+        saveState();render()
+       }
+      }
+     }
     }
    }
-  }}
+  }
  }
  private fun probe(address:String):Pair<String,Long>{if(!address.startsWith("http://",true)&&!address.startsWith("https://",true))return Pair("No compatible",-1)
   var c:HttpURLConnection?=null;val start=System.nanoTime();return try{c=URL(address).openConnection() as HttpURLConnection;c.requestMethod="GET";c.connectTimeout=4500;c.readTimeout=4500;c.instanceFollowRedirects=true;c.useCaches=false;c.setRequestProperty("Range","bytes=0-0");c.setRequestProperty("Accept-Encoding","identity");c.setRequestProperty("User-Agent","GlowChannelManager/0.4");val code=c.responseCode;val ms=(System.nanoTime()-start)/1_000_000;if(code in 200..399)Pair("Online",ms)else Pair("Offline",ms)}catch(_:Exception){Pair("Offline",(System.nanoTime()-start)/1_000_000)}finally{c?.disconnect()}
