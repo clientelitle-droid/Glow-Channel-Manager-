@@ -16,6 +16,9 @@ import java.net.URL
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.io.BufferedReader
+
+private val M3U_ATTRIBUTE_PATTERN = Regex("""([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s]*))""")
 
 data class Channel(
     var name:String, var url:String, var category:String, var language:String,
@@ -24,14 +27,14 @@ data class Channel(
 
 class MainActivity:Activity(){
  private val bg=Color.rgb(9,13,24); private val panel=Color.rgb(17,25,42); private val mint=Color.rgb(66,245,197); private val muted=Color.rgb(151,166,190)
- private val channels= mutableListOf<Channel>(); private val pool=Executors.newFixedThreadPool(8); private val done=AtomicInteger(0)
+ private val channels= mutableListOf<Channel>(); private val pool=Executors.newFixedThreadPool(6); private val io=Executors.newSingleThreadExecutor()
  private lateinit var statusTitle:TextView; private lateinit var statusDetail:TextView; private lateinit var channelArea:LinearLayout; private lateinit var searchBox:EditText; private lateinit var verifyButton:Button
  @Volatile private var running=false; private var generation=0; private val picker=4101
  private val prefs by lazy { getSharedPreferences("glow_channel_manager_state", MODE_PRIVATE) }
  override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);window.statusBarColor=bg;window.navigationBarColor=bg;restoreState();setContentView(screen());if(channels.isNotEmpty()){statusTitle.text=channels.size.toString()+" canales recuperados";statusDetail.text="Se restauró tu sesión guardada.";verifyButton.isEnabled=true;render()}}
  override fun onStop(){saveState();super.onStop()}
- override fun onDestroy(){generation++;pool.shutdownNow();saveState();super.onDestroy()}
- private fun saveState(){try{val a=JSONArray();channels.forEach{c->a.put(JSONObject().put("name",c.name).put("url",c.url).put("category",c.category).put("language",c.language).put("check",if(c.check=="En cola")"Pendiente" else c.check).put("latency",c.latencyMs))};prefs.edit().putString("channels",a.toString()).apply()}catch(_:Exception){}}
+ override fun onDestroy(){generation++;pool.shutdownNow();saveState();io.shutdown();super.onDestroy()}
+ private fun saveState(async:Boolean=false){val snapshot=channels.map{it.copy(check=if(it.check=="En cola")"Pendiente" else it.check)};val write={try{val a=JSONArray();snapshot.forEach{c->a.put(JSONObject().put("name",c.name).put("url",c.url).put("category",c.category).put("language",c.language).put("check",c.check).put("latency",c.latencyMs))};prefs.edit().putString("channels",a.toString()).commit()}catch(_:Exception){}};if(async){try{io.execute{write()}}catch(_:Exception){}}else write()}
  private fun restoreState(){try{val a=JSONArray(prefs.getString("channels","[]"));for(i in 0 until a.length()){val o=a.getJSONObject(i);channels.add(Channel(o.optString("name"),o.optString("url"),o.optString("category","Sin categoría"),o.optString("language","No identificado"),o.optString("check","Sin comprobar"),o.optLong("latency",-1L)))}}catch(_:Exception){channels.clear()}}
  private fun screen():View{
   val root=LinearLayout(this).apply{orientation=1;setPadding(dp(18),dp(22),dp(18),dp(24));setBackgroundColor(bg)}
@@ -50,16 +53,16 @@ class MainActivity:Activity(){
  private fun pick(){val i=Intent(Intent.ACTION_OPEN_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="*/*";putExtra(Intent.EXTRA_MIME_TYPES,arrayOf("audio/x-mpegurl","application/vnd.apple.mpegurl","text/plain","application/octet-stream"))};startActivityForResult(i,picker)}
  @Deprecated("Document picker callback")
  override fun onActivityResult(req:Int,res:Int,data:Intent?){super.onActivityResult(req,res,data);if(req!=picker||res!=RESULT_OK)return;val uri=data?.data?:return
-  try{contentResolver.openInputStream(uri)?.use{stream->generation++;running=false;channels.clear();channels.addAll(parse(stream.bufferedReader(Charsets.UTF_8).readText()));saveState();statusTitle.text=channels.size.toString()+" canales cargados";statusDetail.text=channels.map{it.category}.distinct().size.toString()+" categorías detectadas";searchBox.setText("");verifyButton.isEnabled=channels.isNotEmpty();verifyButton.text="◎ Verificar online / offline";render();toast("Lista importada y guardada")}?:toast("No se pudo abrir")}catch(e:Exception){toast("Error al leer: "+(e.localizedMessage?:"archivo no válido"))}
+  try{generation++;running=false;verifyButton.isEnabled=false;verifyButton.text="Importando…";statusTitle.text="Leyendo lista M3U";statusDetail.text="Procesando sin bloquear la pantalla…";io.execute{try{val parsed=contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use{parse(it)}?:emptyList();runOnUiThread{channels.clear();channels.addAll(parsed);saveState();statusTitle.text=channels.size.toString()+" canales cargados";statusDetail.text=channels.map{it.category}.distinct().size.toString()+" categorías detectadas";searchBox.setText("");verifyButton.isEnabled=channels.isNotEmpty();verifyButton.text="◎ Verificar online / offline";render();toast("Lista importada y guardada")}}catch(e:Exception){runOnUiThread{verifyButton.isEnabled=channels.isNotEmpty();verifyButton.text="◎ Verificar online / offline";toast("Error al leer: "+(e.localizedMessage?:"archivo no válido"))}}}}catch(e:Exception){verifyButton.isEnabled=channels.isNotEmpty();toast("No se pudo iniciar la importación")}
  }
- private fun parse(raw:String):List<Channel>{val out=mutableListOf<Channel>();var name="";var group="Sin categoría";var lang=""
-  for(rawLine in raw.removePrefix("\uFEFF").lineSequence()){val line=rawLine.trim();if(line.isEmpty())continue
+ private fun parse(reader:BufferedReader):List<Channel>{val out=mutableListOf<Channel>();var name="";var group="Sin categoría";var lang="";var first=true
+  reader.lineSequence().forEach{rawLine->val line=if(first){first=false;rawLine.removePrefix("\uFEFF").trim()}else rawLine.trim();if(line.isEmpty())return@forEach
    if(line.startsWith("#EXTINF",true)){val comma=extComma(line);val meta=if(comma>=0)line.substring(0,comma)else line;name=if(comma>=0)line.substring(comma+1).trim()else attr(meta,"tvg-name");group=attr(meta,"group-title").ifBlank{"Sin categoría"};lang=attr(meta,"tvg-language").ifBlank{attr(meta,"language")}}
    else if(!line.startsWith("#")&&(line.startsWith("http://",true)||line.startsWith("https://",true)||line.startsWith("rtmp://",true)||line.startsWith("rtsp://",true))){val n=name.ifBlank{"Canal "+(out.size+1)};out.add(Channel(n,line,group,detectLanguage(n,group,lang)));name="";group="Sin categoría";lang=""}
   };return out
  }
  private fun extComma(s:String):Int{var q:Char?=null;for(i in s.indices){val c=s[i];if((c=='"'||c.code==39)&&(q==null||q==c))q=if(q==null)c else null else if(c==','&&q==null)return i};return -1}
- private fun attr(s:String,k:String):String{val p="""(?:^|\s)${Regex.escape(k)}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s]*))""";val m=Regex(p,RegexOption.IGNORE_CASE).find(s)?:return "";return(m.groups[1]?.value?:m.groups[2]?.value?:m.groups[3]?.value?:"").trim()}
+ private fun attr(s:String,k:String):String{val m=M3U_ATTRIBUTE_PATTERN.findAll(s).firstOrNull{it.groupValues[1].equals(k,true)}?:return "";return(m.groups[2]?.value?:m.groups[3]?.value?:m.groups[4]?.value?:"").trim()}
  private fun detectLanguage(n:String,g:String,m:String):String{if(m.isNotBlank())return normalizeLanguage(m);val v=(n+" "+g).lowercase(Locale.ROOT);return when{listOf("español","spanish","latino","chile","mexico","argentina","es-la","spa").any{v.contains(it)}->"Español (estimado)";listOf("english","usa"," uk ","eng").any{v.contains(it)}->"Inglés (estimado)";listOf("portugu","brasil","brazil","por").any{v.contains(it)}->"Portugués (estimado)";listOf("french","français","francia","fra").any{v.contains(it)}->"Francés (estimado)";listOf("deutsch","german","alemán").any{v.contains(it)}->"Alemán (estimado)";else->"No identificado"}}
  private fun normalizeLanguage(s:String):String{val v=s.trim().lowercase(Locale.ROOT);return when{v in listOf("es","spa","español","spanish","es-419","es_mx","española")->"Español";v in listOf("en","eng","english")->"Inglés";v in listOf("pt","por","portuguese","português")->"Portugués";v in listOf("fr","fra","fre","french","français")->"Francés";v in listOf("de","deu","ger","german","deutsch")->"Alemán";else->s.trim()}}
  private fun editCategories(){if(channels.isEmpty()){toast("Primero importa una lista");return};val cats=channels.map{it.category}.distinct().sorted();val pick=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,cats)}
@@ -92,7 +95,7 @@ class MainActivity:Activity(){
    statusTitle.text="Verificación terminada";statusDetail.text="Online: "+on+" • Offline: "+off+" • No compatibles: "+na
    saveState();render();return
   }
-  val end=minOf(start+8,pending.size)
+  val end=minOf(start+6,pending.size)
   val batch=pending.subList(start,end)
   val results=java.util.Collections.synchronizedList(mutableListOf<Pair<Channel,Pair<String,Long>>>())
   val remaining=AtomicInteger(batch.size)
@@ -107,18 +110,19 @@ class MainActivity:Activity(){
      val on=channels.count{it.check=="Online"};val off=channels.count{it.check=="Offline"};val na=channels.count{it.check=="No compatible"}
      statusTitle.text="Verificados "+n+" / "+channels.size
      statusDetail.text="Online: "+on+" • Offline: "+off+" • No compatibles: "+na
-     saveState();render()
+     if(end%24==0)saveState(true)
+     if(end%48==0)render()
      verifyBatch(token,pending,end)
     }
    }
   }}
  }
  private fun probe(address:String):Pair<String,Long>{if(!address.startsWith("http://",true)&&!address.startsWith("https://",true))return Pair("No compatible",-1)
-  var c:HttpURLConnection?=null;val start=System.nanoTime();return try{c=URL(address).openConnection() as HttpURLConnection;c.requestMethod="GET";c.connectTimeout=6500;c.readTimeout=6500;c.instanceFollowRedirects=true;c.setRequestProperty("Range","bytes=0-0");c.setRequestProperty("User-Agent","GlowChannelManager/0.3");val code=c.responseCode;val ms=(System.nanoTime()-start)/1_000_000;if(code in 200..399)Pair("Online",ms)else Pair("Offline",ms)}catch(_:Exception){Pair("Offline",(System.nanoTime()-start)/1_000_000)}finally{c?.disconnect()}
+  var c:HttpURLConnection?=null;val start=System.nanoTime();return try{c=URL(address).openConnection() as HttpURLConnection;c.requestMethod="GET";c.connectTimeout=4500;c.readTimeout=4500;c.instanceFollowRedirects=true;c.useCaches=false;c.setRequestProperty("Range","bytes=0-0");c.setRequestProperty("Accept-Encoding","identity");c.setRequestProperty("User-Agent","GlowChannelManager/0.4");val code=c.responseCode;val ms=(System.nanoTime()-start)/1_000_000;if(code in 200..399)Pair("Online",ms)else Pair("Offline",ms)}catch(_:Exception){Pair("Offline",(System.nanoTime()-start)/1_000_000)}finally{c?.disconnect()}
  }
- private fun duplicates(){val counts=channels.groupingBy{it.url.trim().lowercase(Locale.ROOT)}.eachCount();val dup=channels.filter{(counts[it.url.trim().lowercase(Locale.ROOT)]?:0)>1};channelArea.removeAllViews();channelArea.addView(txt("Registros duplicados: "+dup.size,13,mint,true));if(dup.isEmpty())channelArea.addView(txt("No hay duplicados por URL.",13,muted,false));dup.forEach{card(it)}}
+ private fun duplicates(){val counts=channels.groupingBy{it.url.trim().lowercase(Locale.ROOT)}.eachCount();val dup=channels.filter{(counts[it.url.trim().lowercase(Locale.ROOT)]?:0)>1};channelArea.removeAllViews();channelArea.addView(txt("Registros duplicados: "+dup.size,13,mint,true));if(dup.isEmpty())channelArea.addView(txt("No hay duplicados por URL.",13,muted,false));dup.take(40).forEach{card(it)};if(dup.size>40)channelArea.addView(txt("Se muestran los primeros 40 duplicados para evitar ralentizaciones.",12,muted,false))}
  private fun render(){if(!::channelArea.isInitialized)return;channelArea.removeAllViews();val q=if(::searchBox.isInitialized)searchBox.text.toString().trim().lowercase(Locale.ROOT)else "";val list=channels.filter{q.isEmpty()||it.name.lowercase(Locale.ROOT).contains(q)||it.category.lowercase(Locale.ROOT).contains(q)||it.language.lowercase(Locale.ROOT).contains(q)||it.check.lowercase(Locale.ROOT).contains(q)}
-  if(channels.isEmpty()){channelArea.addView(txt("Importa una lista para comenzar.",13,muted,false));return};channelArea.addView(txt("Mostrando "+list.size+" de "+channels.size+" • "+channels.map{it.category}.distinct().size+" categorías",12,muted,true));list.take(100).forEach{card(it)};if(list.size>100)channelArea.addView(txt("Se muestran 100 canales para mantener fluida la pantalla. Usa la búsqueda para localizar otros.",12,muted,false))
+  if(channels.isEmpty()){channelArea.addView(txt("Importa una lista para comenzar.",13,muted,false));return};channelArea.addView(txt("Mostrando "+list.size+" de "+channels.size+" • "+channels.map{it.category}.distinct().size+" categorías",12,muted,true));list.take(40).forEach{card(it)};if(list.size>40)channelArea.addView(txt("Se muestran 40 canales por pantalla para mantener la fluidez. Usa la búsqueda para localizar otros.",12,muted,false))
  }
  private fun card(ch:Channel){val box=LinearLayout(this).apply{orientation=1;setPadding(dp(10),dp(9),dp(10),dp(9));setBackgroundColor(panel)};box.addView(txt(ch.name,14,Color.WHITE,true));box.addView(txt(ch.category+" • "+ch.language,12,mint,false));val latency=if(ch.latencyMs>=0)" • "+ch.latencyMs+" ms"else"";box.addView(txt(ch.check+latency,12,if(ch.check=="Online")mint else muted,true));box.addView(txt(ch.url,10,muted,false));channelArea.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})}
  private fun section(s:String)=txt(s,11,mint,true).apply{setPadding(0,dp(22),0,dp(8))}
