@@ -44,6 +44,7 @@ class MainActivity:Activity(){
   root.addView(section("HERRAMIENTAS"));root.addView(button("＋ Importar M3U / M3U8"){pick()})
   verifyButton=button("◎ Verificar online / offline"){verify()};verifyButton.isEnabled=channels.isNotEmpty();root.addView(verifyButton)
   root.addView(button("▦ Clasificar y editar categorías"){editCategories()})
+  root.addView(button("✦ Auto-organizar categorías"){autoOrganizeCategories()})
   root.addView(button("⧉ Mostrar duplicados"){duplicates()})
   root.addView(section("CANALES"));searchBox=EditText(this).apply{hint="Buscar nombre, categoría, idioma o estado";setHintTextColor(muted);setTextColor(Color.WHITE);textSize=14f;setSingleLine(true);setPadding(dp(12),dp(8),dp(12),dp(8));setBackgroundColor(panel);addTextChangedListener(object:android.text.TextWatcher{override fun beforeTextChanged(s:CharSequence?,st:Int,c:Int,a:Int){};override fun onTextChanged(s:CharSequence?,st:Int,b:Int,c:Int){render()};override fun afterTextChanged(s:android.text.Editable?){}})}
   root.addView(searchBox,LinearLayout.LayoutParams(-1,dp(48)));channelArea=LinearLayout(this).apply{orientation=1};root.addView(channelArea)
@@ -58,11 +59,46 @@ class MainActivity:Activity(){
  private fun parse(reader:BufferedReader):List<Channel>{val out=mutableListOf<Channel>();var name="";var group="Sin categoría";var lang="";var first=true
   reader.lineSequence().forEach{rawLine->val line=if(first){first=false;rawLine.removePrefix("\uFEFF").trim()}else rawLine.trim();if(line.isEmpty())return@forEach
    if(line.startsWith("#EXTINF",true)){val comma=extComma(line);val meta=if(comma>=0)line.substring(0,comma)else line;name=if(comma>=0)line.substring(comma+1).trim()else attr(meta,"tvg-name");group=attr(meta,"group-title").ifBlank{"Sin categoría"};lang=attr(meta,"tvg-language").ifBlank{attr(meta,"language")}}
-   else if(!line.startsWith("#")&&(line.startsWith("http://",true)||line.startsWith("https://",true)||line.startsWith("rtmp://",true)||line.startsWith("rtsp://",true))){val n=name.ifBlank{"Canal "+(out.size+1)};out.add(Channel(n,line,group,detectLanguage(n,group,lang)));name="";group="Sin categoría";lang=""}
+   else if(!line.startsWith("#")&&(line.startsWith("http://",true)||line.startsWith("https://",true)||line.startsWith("rtmp://",true)||line.startsWith("rtsp://",true))){val n=name.ifBlank{"Canal "+(out.size+1)};out.add(Channel(n,line,automaticCategory(group,n),detectLanguage(n,group,lang)));name="";group="Sin categoría";lang=""}
   };return out
  }
  private fun extComma(s:String):Int{var q:Char?=null;for(i in s.indices){val c=s[i];if((c=='"'||c.code==39)&&(q==null||q==c))q=if(q==null)c else null else if(c==','&&q==null)return i};return -1}
  private fun attr(s:String,k:String):String{val m=M3U_ATTRIBUTE_PATTERN.findAll(s).firstOrNull{it.groupValues[1].equals(k,true)}?:return "";return(m.groups[2]?.value?:m.groups[3]?.value?:m.groups[4]?.value?:"").trim()}
+ private fun automaticCategory(raw:String,name:String):String{
+  val source=raw.trim().lowercase(Locale.ROOT)
+  val text=(raw+" "+name).lowercase(Locale.ROOT)
+  val normalized=source.replace("_"," ").replace("-"," ").replace(Regex("\\s+")," ").trim()
+  val rules=listOf(
+   "Deportes" to listOf("sport","deporte","futbol","fútbol","football","soccer","liga","espn","fox sports","tnt sport","directv sports","bein","dazn","tennis","tenis","basket","nba","ufc","formula 1","f1"),
+   "Noticias" to listOf("news","noticia","noticias","24 horas","cnn","bbc news","ntn24","breaking"),
+   "Cine y series" to listOf("movie","movies","cine","cinema","film","pelicula","película","series","series tv","hbo","cinemax","paramount","warner","studio","fx "),
+   "Infantil" to listOf("kids","kid","infantil","children","cartoon","nick","disney junior","baby tv","boomerang","toon","junior"),
+   "Música" to listOf("music","musica","música","mtv","vh1","vevo","concert","radio music"),
+   "Documentales" to listOf("document","discovery","national geographic","nat geo","history","historia","animal planet","wild","science"),
+   "Entretenimiento" to listOf("entertain","variedades","reality","show","comedia","comedy","lifestyle","cocina","food","travel","viajes"),
+   "Religión" to listOf("relig","iglesia","church","gospel","cristian","catol","evangel"),
+   "Regionales" to listOf("regional","local","chile","chileno","argentina","mexico","méxico","peru","perú","colombia","españa","espanha")
+  )
+  val generic=listOf("","sin categoría","sin categoria","general","otros","other","uncategorized","undefined","null","default","tv")
+  if(normalized.isNotBlank()&&normalized !in generic){
+   for((category,keys) in rules) if(keys.any{normalized.contains(it)}) return category
+   return raw.trim().replace(Regex("\\s+")," ").split(" ").joinToString(" "){word->word.replaceFirstChar{if(it.isLowerCase())it.titlecase(Locale.ROOT)else it.toString()}}
+  }
+  for((category,keys) in rules) if(keys.any{text.contains(it)}) return category
+  return "General"
+ }
+ private fun autoOrganizeCategories(){
+  if(channels.isEmpty()){toast("Primero importa una lista");return}
+  val before=channels.map{it.category}.distinct().size
+  var changed=0
+  channels.forEach{ch->val next=automaticCategory(ch.category,ch.name);if(next!=ch.category){ch.category=next;changed++}}
+  saveState(true)
+  val after=channels.map{it.category}.distinct().size
+  statusTitle.text="Categorías organizadas"
+  statusDetail.text="$changed canales revisados • $after categorías finales"
+  render()
+  toast("Organización automática lista: $changed canales ajustados")
+ }
  private fun detectLanguage(n:String,g:String,m:String):String{if(m.isNotBlank())return normalizeLanguage(m);val v=(n+" "+g).lowercase(Locale.ROOT);return when{listOf("español","spanish","latino","chile","mexico","argentina","es-la","spa").any{v.contains(it)}->"Español (estimado)";listOf("english","usa"," uk ","eng").any{v.contains(it)}->"Inglés (estimado)";listOf("portugu","brasil","brazil","por").any{v.contains(it)}->"Portugués (estimado)";listOf("french","français","francia","fra").any{v.contains(it)}->"Francés (estimado)";listOf("deutsch","german","alemán").any{v.contains(it)}->"Alemán (estimado)";else->"No identificado"}}
  private fun normalizeLanguage(s:String):String{val v=s.trim().lowercase(Locale.ROOT);return when{v in listOf("es","spa","español","spanish","es-419","es_mx","española")->"Español";v in listOf("en","eng","english")->"Inglés";v in listOf("pt","por","portuguese","português")->"Portugués";v in listOf("fr","fra","fre","french","français")->"Francés";v in listOf("de","deu","ger","german","deutsch")->"Alemán";else->s.trim()}}
  private fun editCategories(){if(channels.isEmpty()){toast("Primero importa una lista");return};val cats=channels.map{it.category}.distinct().sorted();val pick=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,cats)}
