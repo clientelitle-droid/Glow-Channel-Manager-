@@ -116,11 +116,12 @@ class MainActivity:Activity(){
  private fun verify(){
   if(running||channels.isEmpty())return
   running=true
+  startService(Intent(this,ScanForegroundService::class.java))
   val token=++generation
   if(channels.none{it.check=="En cola"||it.check=="Pendiente"||it.check=="Sin comprobar"})channels.forEach{it.check="En cola";it.latencyMs=-1L}
   channels.filter{it.check=="En cola"||it.check=="Pendiente"||it.check=="Sin comprobar"}.forEach{it.check="En cola"}
   val pending=channels.filter{it.check=="En cola"}
-  if(pending.isEmpty()){running=false;verifyButton.isEnabled=true;verifyButton.text="↻ Volver a verificar";return}
+  if(pending.isEmpty()){running=false;stopService(Intent(this,ScanForegroundService::class.java));verifyButton.isEnabled=true;verifyButton.text="↻ Volver a verificar";return}
   verifyButton.isEnabled=false;verifyButton.text="Verificando…"
   statusTitle.text="Verificando "+channels.count{it.check=="Online"||it.check=="Offline"||it.check=="No compatible"}+" / "+channels.size
   statusDetail.text="8 conexiones paralelas • tiempos de espera optimizados"
@@ -150,7 +151,7 @@ class MainActivity:Activity(){
        saveState(true)
        if(total%48==0||total==pending.size)render()
        if(total>=pending.size){
-        running=false;verifyButton.isEnabled=true;verifyButton.text="↻ Volver a verificar"
+        running=false;stopService(Intent(this,ScanForegroundService::class.java));verifyButton.isEnabled=true;verifyButton.text="↻ Volver a verificar"
         statusTitle.text="Verificación terminada"
         saveState();render()
        }
