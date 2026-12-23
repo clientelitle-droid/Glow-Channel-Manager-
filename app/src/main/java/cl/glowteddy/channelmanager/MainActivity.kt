@@ -27,9 +27,9 @@ data class Channel(
 
 class MainActivity:Activity(){
  private val bg=Color.rgb(9,13,24); private val panel=Color.rgb(17,25,42); private val mint=Color.rgb(66,245,197); private val muted=Color.rgb(151,166,190)
- private val channels= mutableListOf<Channel>(); private val pool=Executors.newFixedThreadPool(6); private val io=Executors.newSingleThreadExecutor(); private val saveVersion=AtomicInteger(0)
+ private val channels= mutableListOf<Channel>(); private val pool=Executors.newFixedThreadPool(8); private val io=Executors.newSingleThreadExecutor(); private val saveVersion=AtomicInteger(0)
  private lateinit var statusTitle:TextView; private lateinit var statusDetail:TextView; private lateinit var channelArea:LinearLayout; private lateinit var searchBox:EditText; private lateinit var verifyButton:Button
- @Volatile private var running=false; private var generation=0; private val picker=4101
+ @Volatile private var running=false; private var generation=0; private var expandedCategory:String?=null; private val picker=4101; private val exportPicker=4102
  private val prefs by lazy { getSharedPreferences("glow_channel_manager_state", MODE_PRIVATE) }
  override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);window.statusBarColor=bg;window.navigationBarColor=bg;restoreState();setContentView(screen());if(channels.isNotEmpty()){statusTitle.text=channels.size.toString()+" canales recuperados";statusDetail.text="Se restauró tu sesión guardada.";verifyButton.isEnabled=true;render()}}
  override fun onStop(){saveState();super.onStop()}
@@ -42,6 +42,7 @@ class MainActivity:Activity(){
   val panelBox=LinearLayout(this).apply{orientation=1;setPadding(dp(14),dp(14),dp(14),dp(14));setBackgroundColor(panel)}
   panelBox.addView(txt("ESTADO DE LA LISTA",11,mint,true));statusTitle=txt("Listo para importar",18,Color.WHITE,true);statusDetail=txt("Importa una lista M3U/M3U8.",13,muted,false);panelBox.addView(statusTitle);panelBox.addView(statusDetail);root.addView(panelBox,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(18)})
   root.addView(section("HERRAMIENTAS"));root.addView(button("＋ Importar M3U / M3U8"){pick()})
+  root.addView(button("↧ Guardar nueva lista M3U8"){exportM3u()})
   verifyButton=button("◎ Verificar online / offline"){verify()};verifyButton.isEnabled=channels.isNotEmpty();root.addView(verifyButton)
   root.addView(button("▦ Clasificar y editar categorías"){editCategories()})
   root.addView(button("✦ Auto-organizar categorías"){autoOrganizeCategories()})
@@ -119,7 +120,7 @@ class MainActivity:Activity(){
   if(pending.isEmpty()){running=false;verifyButton.isEnabled=true;verifyButton.text="↻ Volver a verificar";return}
   verifyButton.isEnabled=false;verifyButton.text="Verificando…"
   statusTitle.text="Verificando "+channels.count{it.check=="Online"||it.check=="Offline"||it.check=="No compatible"}+" / "+channels.size
-  statusDetail.text="6 conexiones paralelas • progreso guardado automáticamente"
+  statusDetail.text="8 conexiones paralelas • tiempos de espera optimizados"
   saveState(true);render()
   startScanWorkers(token,pending)
  }
@@ -127,7 +128,7 @@ class MainActivity:Activity(){
   val next=AtomicInteger(0)
   val completed=AtomicInteger(0)
   val results=java.util.concurrent.ConcurrentLinkedQueue<Pair<Channel,Pair<String,Long>>>()
-  repeat(6){
+  repeat(8){
    pool.submit{
     while(token==generation&&running){
      val index=next.getAndIncrement()
@@ -157,14 +158,24 @@ class MainActivity:Activity(){
   }
  }
  private fun probe(address:String):Pair<String,Long>{if(!address.startsWith("http://",true)&&!address.startsWith("https://",true))return Pair("No compatible",-1)
-  var c:HttpURLConnection?=null;val start=System.nanoTime();return try{c=URL(address).openConnection() as HttpURLConnection;c.requestMethod="GET";c.connectTimeout=4500;c.readTimeout=4500;c.instanceFollowRedirects=true;c.useCaches=false;c.setRequestProperty("Range","bytes=0-0");c.setRequestProperty("Accept-Encoding","identity");c.setRequestProperty("User-Agent","GlowChannelManager/0.4");val code=c.responseCode;val ms=(System.nanoTime()-start)/1_000_000;if(code in 200..399)Pair("Online",ms)else Pair("Offline",ms)}catch(_:Exception){Pair("Offline",(System.nanoTime()-start)/1_000_000)}finally{c?.disconnect()}
+  var c:HttpURLConnection?=null;val start=System.nanoTime();return try{c=URL(address).openConnection() as HttpURLConnection;c.requestMethod="GET";c.connectTimeout=2800;c.readTimeout=2800;c.instanceFollowRedirects=true;c.useCaches=false;c.setRequestProperty("Range","bytes=0-0");c.setRequestProperty("Accept-Encoding","identity");c.setRequestProperty("User-Agent","GlowChannelManager/0.4");val code=c.responseCode;val ms=(System.nanoTime()-start)/1_000_000;if(code in 200..399)Pair("Online",ms)else Pair("Offline",ms)}catch(_:Exception){Pair("Offline",(System.nanoTime()-start)/1_000_000)}finally{c?.disconnect()}
  }
  private fun duplicates(){val counts=channels.groupingBy{it.url.trim().lowercase(Locale.ROOT)}.eachCount();val dup=channels.filter{(counts[it.url.trim().lowercase(Locale.ROOT)]?:0)>1};channelArea.removeAllViews();channelArea.addView(txt("Registros duplicados: "+dup.size,13,mint,true));if(dup.isEmpty())channelArea.addView(txt("No hay duplicados por URL.",13,muted,false));dup.take(40).forEach{card(it)};if(dup.size>40)channelArea.addView(txt("Se muestran los primeros 40 duplicados para evitar ralentizaciones.",12,muted,false))}
- private fun render(){if(!::channelArea.isInitialized)return;channelArea.removeAllViews();val q=if(::searchBox.isInitialized)searchBox.text.toString().trim().lowercase(Locale.ROOT)else "";val list=channels.filter{q.isEmpty()||it.name.lowercase(Locale.ROOT).contains(q)||it.category.lowercase(Locale.ROOT).contains(q)||it.language.lowercase(Locale.ROOT).contains(q)||it.check.lowercase(Locale.ROOT).contains(q)}
-  if(channels.isEmpty()){channelArea.addView(txt("Importa una lista para comenzar.",13,muted,false));return};channelArea.addView(txt("Mostrando "+list.size+" de "+channels.size+" • "+channels.map{it.category}.distinct().size+" categorías",12,muted,true));list.take(40).forEach{card(it)};if(list.size>40)channelArea.addView(txt("Se muestran 40 canales por pantalla para mantener la fluidez. Usa la búsqueda para localizar otros.",12,muted,false))
+ private fun render(){if(!::channelArea.isInitialized)return;channelArea.removeAllViews();val q=if(::searchBox.isInitialized)searchBox.text.toString().trim().lowercase(Locale.ROOT)else ""
+  if(channels.isEmpty()){channelArea.addView(txt("Importa una lista para comenzar.",13,muted,false));return}
+  val categories=channels.map{it.category}.distinct().sorted()
+  val matching=channels.filter{q.isEmpty()||it.name.lowercase(Locale.ROOT).contains(q)||it.category.lowercase(Locale.ROOT).contains(q)||it.language.lowercase(Locale.ROOT).contains(q)||it.check.lowercase(Locale.ROOT).contains(q)}
+  channelArea.addView(txt("Mostrando "+matching.size+" de "+channels.size+" • "+categories.size+" categorías",12,muted,true))
+  categories.forEach{cat->val members=matching.filter{it.category==cat};if(q.isNotEmpty()&&members.isEmpty())return@forEach
+   val row=LinearLayout(this).apply{orientation=0;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(8),dp(5),dp(4),dp(5));setBackgroundColor(panel)}
+   val toggle=Button(this).apply{text=(if(expandedCategory==cat)"▾ " else "▸ ")+cat+" ("+channels.count{it.category==cat}+")";isAllCaps=false;textSize=13f;setTextColor(mint);setBackgroundColor(panel);layoutParams=LinearLayout.LayoutParams(0,dp(48),1f);setOnClickListener{expandedCategory=if(expandedCategory==cat)null else cat;render()}}
+   val delete=Button(this).apply{text="Eliminar";isAllCaps=false;textSize=11f;setTextColor(Color.WHITE);setBackgroundColor(Color.rgb(115,38,54));setOnClickListener{confirmDeleteCategory(cat)}}
+   row.addView(toggle);row.addView(delete);channelArea.addView(row,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(7)})
+   if(expandedCategory==cat||q.isNotEmpty())members.forEach{card(it)}
+  }
  }
- private fun card(ch:Channel){val box=LinearLayout(this).apply{orientation=1;setPadding(dp(10),dp(9),dp(10),dp(9));setBackgroundColor(panel)};box.addView(txt(ch.name,14,Color.WHITE,true));box.addView(txt(ch.category+" • "+ch.language,12,mint,false));val latency=if(ch.latencyMs>=0)" • "+ch.latencyMs+" ms"else"";box.addView(txt(ch.check+latency,12,if(ch.check=="Online")mint else muted,true));box.addView(txt(ch.url,10,muted,false));channelArea.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})}
- private fun section(s:String)=txt(s,11,mint,true).apply{setPadding(0,dp(22),0,dp(8))}
+ private fun confirmDeleteCategory(category:String){val count=channels.count{it.category==category};AlertDialog.Builder(this).setTitle("Eliminar categoría").setMessage("Se eliminarán $count canales de «$category». Puedes exportar una copia M3U8 antes para conservarlos.").setPositiveButton("Eliminar"){_,_->channels.removeAll{it.category==category};if(expandedCategory==category)expandedCategory=null;saveState(true);render();statusTitle.text="Categoría eliminada";statusDetail.text="$count canales eliminados"}.setNegativeButton("Cancelar",null).show()}
+ private fun card(ch:Channel){val box=LinearLayout(this).apply{orientation=1;setPadding(dp(10),dp(9),dp(10),dp(9));setBackgroundColor(panel)};box.addView(txt(ch.name,14,Color.WHITE,true));box.addView(txt(ch.category+" • "+ch.language,12,mint,false));val latency=if(ch.latencyMs>=0)" • "+ch.latencyMs+" ms"else"";box.addView(txt(ch.check+latency,12,if(ch.check=="Online")mint else muted,true));box.addView(txt(ch.url,10,muted,false));box.addView(button("✕ Eliminar este canal"){AlertDialog.Builder(this).setTitle("Eliminar canal").setMessage("¿Eliminar este canal de la lista de trabajo?").setPositiveButton("Eliminar"){_,_->channels.remove(ch);saveState(true);render();statusDetail.text="Canal eliminado"}.setNegativeButton("Cancelar",null).show()});channelArea.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})} private fun section(s:String)=txt(s,11,mint,true).apply{setPadding(0,dp(22),0,dp(8))}
  private fun txt(s:String,size:Int,color:Int,bold:Boolean)=TextView(this).apply{text=s;textSize=size.toFloat();setTextColor(color);if(bold)typeface=Typeface.DEFAULT_BOLD}
  private fun button(s:String,action:()->Unit)=Button(this).apply{text=s;textSize=14f;isAllCaps=false;setTextColor(Color.WHITE);setBackgroundColor(panel);gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(8),dp(12),dp(8));layoutParams=LinearLayout.LayoutParams(-1,dp(52)).apply{topMargin=dp(7)};setOnClickListener{action()}}
  private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_LONG).show()
