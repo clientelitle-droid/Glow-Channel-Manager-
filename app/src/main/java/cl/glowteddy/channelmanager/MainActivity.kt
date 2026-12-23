@@ -83,8 +83,8 @@ class MainActivity:Activity(){
   if(pending.isEmpty()){running=false;verifyButton.isEnabled=true;verifyButton.text="↻ Volver a verificar";return}
   verifyButton.isEnabled=false;verifyButton.text="Verificando…"
   statusTitle.text="Verificando "+channels.count{it.check=="Online"||it.check=="Offline"||it.check=="No compatible"}+" / "+channels.size
-  statusDetail.text="Procesamiento por lotes • máximo 8 conexiones"
-  saveState();render()
+  statusDetail.text="6 conexiones paralelas • progreso guardado automáticamente"
+  saveState(true);render()
   startScanWorkers(token,pending)
  }
  private fun startScanWorkers(token:Int,pending:List<Channel>){
@@ -107,7 +107,7 @@ class MainActivity:Activity(){
        val on=channels.count{it.check=="Online"};val off=channels.count{it.check=="Offline"};val na=channels.count{it.check=="No compatible"}
        statusTitle.text="Verificados $total / ${pending.size}"
        statusDetail.text="Online: $on • Offline: $off • No compatibles: $na"
-       if(total%24==0)saveState(true)
+       saveState(true)
        if(total%48==0||total==pending.size)render()
        if(total>=pending.size){
         running=false;verifyButton.isEnabled=true;verifyButton.text="↻ Volver a verificar"
