@@ -47,6 +47,7 @@ class MainActivity:Activity(){
   root.addView(button("▦ Clasificar y editar categorías"){editCategories()})
   root.addView(button("✦ Auto-organizar categorías"){autoOrganizeCategories()})
   root.addView(button("⧉ Mostrar duplicados"){duplicates()})
+  root.addView(button("✓ Limpiar duplicados y priorizar canales online"){cleanDuplicates()})
   root.addView(section("CANALES"));searchBox=EditText(this).apply{hint="Buscar nombre, categoría, idioma o estado";setHintTextColor(muted);setTextColor(Color.WHITE);textSize=14f;setSingleLine(true);setPadding(dp(12),dp(8),dp(12),dp(8));setBackgroundColor(panel);addTextChangedListener(object:android.text.TextWatcher{override fun beforeTextChanged(s:CharSequence?,st:Int,c:Int,a:Int){};override fun onTextChanged(s:CharSequence?,st:Int,b:Int,c:Int){render()};override fun afterTextChanged(s:android.text.Editable?){}})}
   root.addView(searchBox,LinearLayout.LayoutParams(-1,dp(48)));channelArea=LinearLayout(this).apply{orientation=1};root.addView(channelArea)
   root.addView(section("QUÉ COMPRUEBA"));root.addView(txt("Online = respuesta HTTP 2xx/3xx; no confirma imagen ni sonido. RTMP/RTSP se marcan no compatibles. La detección por nombre es estimada; los metadatos explícitos tienen prioridad. No se elimina ningún canal.",13,muted,false))
@@ -182,22 +183,47 @@ class MainActivity:Activity(){
  }
  private fun finishVerification(token:Int,discardedAfterFirst:Int){
   if(token!=generation)return
-  val before=channels.size
-  channels.removeAll{it.check!="Online"}
-  val kept=channels.size
-  val removed=before-kept
+  val online=channels.count{it.check=="Online"}
+  val offline=channels.count{it.check=="Offline"}
+  val unsupported=channels.count{it.check=="No compatible"}
   running=false
   stopService(Intent(this,ScanForegroundService::class.java))
   verifyButton.isEnabled=true
   verifyButton.text="↻ Volver a verificar"
   statusTitle.text="Verificación final terminada"
-  statusDetail.text="$kept canales online confirmados • $removed descartados tras la comprobación doble"
+  statusDetail.text="$online online • $offline offline • $unsupported no compatibles. No se eliminó ningún canal."
   saveState()
   render()
-  toast("Listo: $kept canales siguen online. $removed canales offline/no compatibles descartados.")
+  toast("Escaneo terminado: $online online, $offline offline. La lista se conservó completa.")
  }
  private fun probe(address:String):Pair<String,Long>{if(!address.startsWith("http://",true)&&!address.startsWith("https://",true))return Pair("No compatible",-1)
   var c:HttpURLConnection?=null;val start=System.nanoTime();return try{c=URL(address).openConnection() as HttpURLConnection;c.requestMethod="GET";c.connectTimeout=2800;c.readTimeout=2800;c.instanceFollowRedirects=true;c.useCaches=false;c.setRequestProperty("Range","bytes=0-0");c.setRequestProperty("Accept-Encoding","identity");c.setRequestProperty("User-Agent","GlowChannelManager/0.4");val code=c.responseCode;val ms=(System.nanoTime()-start)/1_000_000;if(code in 200..399)Pair("Online",ms)else Pair("Offline",ms)}catch(_:Exception){Pair("Offline",(System.nanoTime()-start)/1_000_000)}finally{c?.disconnect()}
+ }
+ private fun cleanDuplicates(){
+  if(channels.isEmpty()){toast("Primero importa una lista");return}
+  fun norm(value:String)=java.text.Normalizer.normalize(value.trim().lowercase(Locale.ROOT),java.text.Normalizer.Form.NFD)
+   .replace(Regex("\\p{Mn}+"),"").replace(Regex("[^a-z0-9]+")," ").trim().replace(Regex("\\s+")," ")
+  val groups=linkedMapOf<String,MutableList<Channel>>()
+  channels.forEach{ch->
+   val name=norm(ch.name)
+   val key=if(name.isNotBlank())"name:"+name+"|"+norm(ch.category)+"|"+norm(ch.language) else "url:"+ch.url.trim().lowercase(Locale.ROOT).trimEnd('/')
+   groups.getOrPut(key){mutableListOf()}.add(ch)
+  }
+  val duplicateGroups=groups.values.filter{it.size>1}
+  if(duplicateGroups.isEmpty()){toast("No se encontraron canales repetidos por nombre, categoría e idioma");return}
+  val duplicateCount=duplicateGroups.sumOf{it.size-1}
+  AlertDialog.Builder(this).setTitle("Limpiar $duplicateCount duplicados")
+   .setMessage("Se conservará una entrada por grupo. Prioridad: canal Online, menor latencia y, si no hay resultados de escaneo, la primera entrada. Los canales únicos Offline o no compatibles no se borrarán. La lista original importada no se modifica.")
+   .setPositiveButton("Limpiar copia de trabajo"){_,_->
+    var removed=0
+    duplicateGroups.forEach{group->
+     val winner=group.sortedWith(compareBy<Channel>{if(it.check=="Online")0 else if(it.check=="Sin comprobar"||it.check=="Pendiente")1 else 2}
+      .thenBy{if(it.latencyMs>=0)it.latencyMs else Long.MAX_VALUE}).first()
+     group.filter{it!==winner}.forEach{channels.remove(it);removed++}
+    }
+    saveState(true);statusTitle.text="Duplicados depurados";statusDetail.text="$removed entradas repetidas retiradas • \${channels.size} canales conservados"
+    render();toast("Limpieza terminada: $removed duplicados retirados")
+   }.setNegativeButton("Cancelar",null).show()
  }
  private fun duplicates(){val counts=channels.groupingBy{it.url.trim().lowercase(Locale.ROOT)}.eachCount();val dup=channels.filter{(counts[it.url.trim().lowercase(Locale.ROOT)]?:0)>1};channelArea.removeAllViews();channelArea.addView(txt("Registros duplicados: "+dup.size,13,mint,true));if(dup.isEmpty())channelArea.addView(txt("No hay duplicados por URL.",13,muted,false));dup.take(40).forEach{card(it)};if(dup.size>40)channelArea.addView(txt("Se muestran los primeros 40 duplicados para evitar ralentizaciones.",12,muted,false))}
  private fun render(){if(!::channelArea.isInitialized)return;channelArea.removeAllViews();val q=if(::searchBox.isInitialized)searchBox.text.toString().trim().lowercase(Locale.ROOT)else ""
