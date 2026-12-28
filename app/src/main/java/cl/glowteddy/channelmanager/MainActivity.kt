@@ -203,17 +203,22 @@ class MainActivity:Activity(){
   if(channels.isEmpty()){toast("Primero importa una lista");return}
   fun norm(value:String)=java.text.Normalizer.normalize(value.trim().lowercase(Locale.ROOT),java.text.Normalizer.Form.NFD)
    .replace(Regex("\\p{Mn}+"),"").replace(Regex("[^a-z0-9]+")," ").trim().replace(Regex("\\s+")," ")
-  val groups=linkedMapOf<String,MutableList<Channel>>()
-  channels.forEach{ch->
+  val parent=IntArray(channels.size){it}
+  fun root(value:Int):Int{if(parent[value]!=value)parent[value]=root(parent[value]);return parent[value]}
+  fun join(a:Int,b:Int){val ra=root(a);val rb=root(b);if(ra!=rb)parent[rb]=ra}
+  val seen=HashMap<String,Int>()
+  channels.forEachIndexed{index,ch->
    val name=norm(ch.name)
-   val key=if(name.isNotBlank())"name:"+name+"|"+norm(ch.category)+"|"+norm(ch.language) else "url:"+ch.url.trim().lowercase(Locale.ROOT).trimEnd('/')
-   groups.getOrPut(key){mutableListOf()}.add(ch)
+   val keys=mutableListOf("url:"+ch.url.trim().lowercase(Locale.ROOT).trimEnd('/'))
+   if(name.isNotBlank())keys.add("name:"+name+"|"+norm(ch.category)+"|"+norm(ch.language))
+   keys.forEach{key->val previous=seen.putIfAbsent(key,index);if(previous!=null)join(index,previous)}
   }
-  val duplicateGroups=groups.values.filter{it.size>1}
-  if(duplicateGroups.isEmpty()){toast("No se encontraron canales repetidos por nombre, categoría e idioma");return}
+  val duplicateGroups=channels.indices.groupBy{root(it)}.values.filter{it.size>1}
+   .map{indices->indices.map{channels[it]}}
+  if(duplicateGroups.isEmpty()){toast("No se encontraron canales repetidos");return}
   val duplicateCount=duplicateGroups.sumOf{it.size-1}
   AlertDialog.Builder(this).setTitle("Limpiar $duplicateCount duplicados")
-   .setMessage("Se conservará una entrada por grupo. Prioridad: canal Online, menor latencia y, si no hay resultados de escaneo, la primera entrada. Los canales únicos Offline o no compatibles no se borrarán. La lista original importada no se modifica.")
+   .setMessage("Se conservará una entrada por grupo, uniendo coincidencias por URL o por nombre, categoría e idioma. Prioridad: canal Online, menor latencia y, si no hay resultados de escaneo, la primera entrada. Los canales únicos Offline o no compatibles no se borrarán. La lista original importada no se modifica.")
    .setPositiveButton("Limpiar copia de trabajo"){_,_->
     var removed=0
     duplicateGroups.forEach{group->
