@@ -185,6 +185,7 @@ class MainActivity:Activity(){
  }
  private fun finishVerification(token:Int,discardedAfterFirst:Int){
   if(token!=generation)return
+  val removedOffline=removeOfflineAlternatives()
   val online=channels.count{it.check=="Online"}
   val offline=channels.count{it.check=="Offline"}
   val temporary=channels.count{it.check=="Error temporal"}
@@ -202,7 +203,7 @@ class MainActivity:Activity(){
   statusDetail.text="$online disponibles • $offline offline • $blocked bloqueados • $auth requieren acceso • $temporary errores temporales • $unsupported no compatibles • Rendimiento: $high alto / $medium medio / $low bajo."
   saveState()
   render()
-  toast("Escaneo terminado: $online disponibles, $offline offline, $temporary temporales. La lista se conservó completa.")
+  toast("Escaneo terminado: $online disponibles • $removedOffline alternativas offline retiradas • $offline offline restantes sin alternativa online.")
  }
  private fun elapsedMs(start:Long)=(System.nanoTime()-start)/1_000_000
  private fun httpFailure(code:Int):String=when(code){
@@ -287,6 +288,21 @@ class MainActivity:Activity(){
  private fun normalizedName(value:String):String=java.text.Normalizer.normalize(value.trim().lowercase(Locale.ROOT),java.text.Normalizer.Form.NFD)
   .replace(Regex("\\p{Mn}+"),"").replace(Regex("[^a-z0-9]+")," ").trim().replace(Regex("\\s+")," ")
  private fun normalizedUrl(value:String):String=value.trim().trimEnd('/').lowercase(Locale.ROOT)
+ private fun channelFamilyName(value:String):String=normalizedName(value)
+  .replace(Regex("\\b(4k|uhd|fhd|full hd|hd|sd|720p|1080p|2160p)\\b")," ")
+  .replace(Regex("\\s+")," ").trim()
+ private fun removeOfflineAlternatives():Int{
+  val groups=channels.filter{channelFamilyName(it.name).isNotBlank()}.groupBy{channelFamilyName(it.name)}
+  val remove=mutableSetOf<Channel>()
+  groups.values.filter{group->group.any{it.check=="Online"}}.forEach{group->
+   group.filter{it.check=="Offline"}.forEach{remove.add(it)}
+  }
+  if(remove.isNotEmpty()){
+   channels.removeAll(remove)
+   saveState(true)
+  }
+  return remove.size
+ }
  private fun cleanDuplicates(){
   if(channels.isEmpty()){toast("Primero importa una lista");return}
   // Solo se eliminan copias de la misma URL: un mismo nombre puede tener varias fuentes legítimas.
