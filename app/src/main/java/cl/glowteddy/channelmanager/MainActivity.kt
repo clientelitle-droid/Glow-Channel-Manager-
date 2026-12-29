@@ -140,7 +140,7 @@ class MainActivity:Activity(){
   }
   val next=AtomicInteger(0)
   val completed=AtomicInteger(0)
-  repeat(8){
+  repeat(12){
    pool.submit{
     while(token==generation&&running){
      val index=next.getAndIncrement()
