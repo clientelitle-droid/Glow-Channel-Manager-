@@ -163,16 +163,16 @@ class MainActivity:Activity(){
       }
       if(done==targets.size){
        if(pass==1){
-        val online=targets.filter{it.check=="Online"}
-        val rejected=targets.size-online.size
-        if(online.isEmpty())finishVerification(token,rejected)
+        val retry=targets.filter{it.check=="Online"||it.check=="Offline"}
+        val rejected=targets.size-retry.size
+        if(retry.isEmpty())finishVerification(token,rejected)
         else{
-         online.forEach{it.check="En cola";it.latencyMs=-1L}
+         retry.forEach{it.check="En cola";it.latencyMs=-1L}
          statusTitle.text="Segunda comprobación iniciada"
-         statusDetail.text="Revisando nuevamente los ${online.size} canales que respondieron."
+         statusDetail.text="Confirmando nuevamente ${retry.size} respuestas para reducir falsos offline."
          saveState(true)
          render()
-         runVerificationPass(token,online,2,rejected)
+         runVerificationPass(token,retry,2,rejected)
         }
        }else finishVerification(token,discardedAfterFirst)
       }
@@ -191,7 +191,10 @@ class MainActivity:Activity(){
   verifyButton.isEnabled=true
   verifyButton.text="↻ Volver a verificar"
   statusTitle.text="Verificación final terminada"
-  statusDetail.text="$online online • $offline offline • $unsupported no compatibles. No se eliminó ningún canal."
+  val high=channels.count{it.check=="Online"&&it.latencyMs in 0..500}
+  val medium=channels.count{it.check=="Online"&&it.latencyMs in 501..1500}
+  val low=channels.count{it.check=="Online"&&it.latencyMs>1500}
+  statusDetail.text="$online online • $offline offline • $unsupported no compatibles • Rendimiento: $high alto / $medium medio / $low bajo. No se eliminó ningún canal."
   saveState()
   render()
   toast("Escaneo terminado: $online online, $offline offline. La lista se conservó completa.")
@@ -199,38 +202,44 @@ class MainActivity:Activity(){
  private fun probe(address:String):Pair<String,Long>{if(!address.startsWith("http://",true)&&!address.startsWith("https://",true))return Pair("No compatible",-1)
   var c:HttpURLConnection?=null;val start=System.nanoTime();return try{c=URL(address).openConnection() as HttpURLConnection;c.requestMethod="GET";c.connectTimeout=2800;c.readTimeout=2800;c.instanceFollowRedirects=true;c.useCaches=false;c.setRequestProperty("Range","bytes=0-0");c.setRequestProperty("Accept-Encoding","identity");c.setRequestProperty("User-Agent","GlowChannelManager/0.4");val code=c.responseCode;val ms=(System.nanoTime()-start)/1_000_000;if(code in 200..399)Pair("Online",ms)else Pair("Offline",ms)}catch(_:Exception){Pair("Offline",(System.nanoTime()-start)/1_000_000)}finally{c?.disconnect()}
  }
+ private fun normalizedName(value:String):String=java.text.Normalizer.normalize(value.trim().lowercase(Locale.ROOT),java.text.Normalizer.Form.NFD)
+  .replace(Regex("\\p{Mn}+"),"").replace(Regex("[^a-z0-9]+")," ").trim().replace(Regex("\\s+")," ")
+ private fun normalizedUrl(value:String):String=value.trim().trimEnd('/').lowercase(Locale.ROOT)
  private fun cleanDuplicates(){
   if(channels.isEmpty()){toast("Primero importa una lista");return}
-  fun norm(value:String)=java.text.Normalizer.normalize(value.trim().lowercase(Locale.ROOT),java.text.Normalizer.Form.NFD)
-   .replace(Regex("\\p{Mn}+"),"").replace(Regex("[^a-z0-9]+")," ").trim().replace(Regex("\\s+")," ")
-  val parent=IntArray(channels.size){it}
-  fun root(value:Int):Int{if(parent[value]!=value)parent[value]=root(parent[value]);return parent[value]}
-  fun join(a:Int,b:Int){val ra=root(a);val rb=root(b);if(ra!=rb)parent[rb]=ra}
-  val seen=HashMap<String,Int>()
-  channels.forEachIndexed{index,ch->
-   val name=norm(ch.name)
-   val keys=mutableListOf("url:"+ch.url.trim().lowercase(Locale.ROOT).trimEnd('/'))
-   if(name.isNotBlank())keys.add("name:"+name+"|"+norm(ch.category)+"|"+norm(ch.language))
-   keys.forEach{key->val previous=seen.putIfAbsent(key,index);if(previous!=null)join(index,previous)}
-  }
-  val duplicateGroups=channels.indices.groupBy{root(it)}.values.filter{it.size>1}
-   .map{indices->indices.map{channels[it]}}
-  if(duplicateGroups.isEmpty()){toast("No se encontraron canales repetidos");return}
-  val duplicateCount=duplicateGroups.sumOf{it.size-1}
-  AlertDialog.Builder(this).setTitle("Limpiar $duplicateCount duplicados")
-   .setMessage("Se conservará una entrada por grupo, uniendo coincidencias por URL o por nombre, categoría e idioma. Prioridad: canal Online, menor latencia y, si no hay resultados de escaneo, la primera entrada. Los canales únicos Offline o no compatibles no se borrarán. La lista original importada no se modifica.")
-   .setPositiveButton("Limpiar copia de trabajo"){_,_->
+  // Solo se eliminan copias de la misma URL: un mismo nombre puede tener varias fuentes legítimas.
+  val groups=channels.groupBy{normalizedUrl(it.url)}.values.filter{it.size>1}
+  if(groups.isEmpty()){toast("No hay URLs repetidas exactamente; los nombres repetidos se conservan como fuentes alternativas");return}
+  val duplicateCount=groups.sumOf{it.size-1}
+  AlertDialog.Builder(this).setTitle("Limpiar $duplicateCount copias exactas")
+   .setMessage("Solo se quitarán entradas con la misma URL. Los canales con el mismo nombre pero distintas direcciones se conservarán, porque pueden ser transmisiones alternativas. Entre copias idénticas se prioriza Online y luego la menor latencia.")
+   .setPositiveButton("Limpiar copias exactas"){_,_->
     var removed=0
-    duplicateGroups.forEach{group->
+    groups.forEach{group->
      val winner=group.sortedWith(compareBy<Channel>{if(it.check=="Online")0 else if(it.check=="Sin comprobar"||it.check=="Pendiente")1 else 2}
       .thenBy{if(it.latencyMs>=0)it.latencyMs else Long.MAX_VALUE}).first()
      group.filter{it!==winner}.forEach{channels.remove(it);removed++}
     }
-    saveState(true);statusTitle.text="Duplicados depurados";statusDetail.text="$removed entradas repetidas retiradas • \${channels.size} canales conservados"
-    render();toast("Limpieza terminada: $removed duplicados retirados")
+    saveState(true);statusTitle.text="Copias exactas depuradas";statusDetail.text="$removed copias retiradas • ${channels.size} canales conservados"
+    render();toast("Limpieza terminada: $removed copias exactas retiradas")
    }.setNegativeButton("Cancelar",null).show()
  }
- private fun duplicates(){val counts=channels.groupingBy{it.url.trim().lowercase(Locale.ROOT)}.eachCount();val dup=channels.filter{(counts[it.url.trim().lowercase(Locale.ROOT)]?:0)>1};channelArea.removeAllViews();channelArea.addView(txt("Registros duplicados: "+dup.size,13,mint,true));if(dup.isEmpty())channelArea.addView(txt("No hay duplicados por URL.",13,muted,false));dup.take(40).forEach{card(it)};if(dup.size>40)channelArea.addView(txt("Se muestran los primeros 40 duplicados para evitar ralentizaciones.",12,muted,false))}
+ private fun duplicates(){
+  if(channels.isEmpty()){toast("Primero importa una lista");return}
+  channelArea.removeAllViews()
+  val byName=channels.filter{normalizedName(it.name).isNotBlank()}.groupBy{normalizedName(it.name)}.values.filter{it.size>1}.sortedByDescending{it.size}
+  val byUrl=channels.groupBy{normalizedUrl(it.url)}.values.filter{it.size>1}
+  val extra=byName.sumOf{it.size}
+  channelArea.addView(txt("Nombres repetidos: ${byName.size} grupos • ${extra} entradas",13,mint,true))
+  channelArea.addView(txt("Copias exactas por URL: ${byUrl.sumOf{it.size-1}} • Las fuentes distintas no se eliminan.",12,muted,false))
+  if(byName.isEmpty())channelArea.addView(txt("No hay nombres repetidos.",13,muted,false))
+  byName.take(60).forEach{group->
+   channelArea.addView(txt("${group.first().name} • ${group.size} coincidencias",14,Color.WHITE,true))
+   group.take(8).forEach{ch->card(ch)}
+   if(group.size>8)channelArea.addView(txt("… y ${group.size-8} fuentes más",12,muted,false))
+  }
+  if(byName.size>60)channelArea.addView(txt("Se muestran 60 grupos para mantener fluida la pantalla.",12,muted,false))
+ }
  private fun render(){if(!::channelArea.isInitialized)return;channelArea.removeAllViews();val q=if(::searchBox.isInitialized)searchBox.text.toString().trim().lowercase(Locale.ROOT)else ""
   if(channels.isEmpty()){channelArea.addView(txt("Importa una lista para comenzar.",13,muted,false));return}
   val categories=channels.map{it.category}.distinct().sorted()
@@ -245,7 +254,15 @@ class MainActivity:Activity(){
   }
  }
  private fun confirmDeleteCategory(category:String){val count=channels.count{it.category==category};AlertDialog.Builder(this).setTitle("Eliminar categoría").setMessage("Se eliminarán $count canales de «$category». Puedes exportar una copia M3U8 antes para conservarlos.").setPositiveButton("Eliminar"){_,_->channels.removeAll{it.category==category};if(expandedCategory==category)expandedCategory=null;saveState(true);render();statusTitle.text="Categoría eliminada";statusDetail.text="$count canales eliminados"}.setNegativeButton("Cancelar",null).show()}
- private fun card(ch:Channel){val box=LinearLayout(this).apply{orientation=1;setPadding(dp(10),dp(9),dp(10),dp(9));setBackgroundColor(panel)};box.addView(txt(ch.name,14,Color.WHITE,true));box.addView(txt(ch.category+" • "+ch.language,12,mint,false));val latency=if(ch.latencyMs>=0)" • "+ch.latencyMs+" ms"else"";box.addView(txt(ch.check+latency,12,if(ch.check=="Online")mint else muted,true));box.addView(txt(ch.url,10,muted,false));box.addView(button("✕ Eliminar este canal"){AlertDialog.Builder(this).setTitle("Eliminar canal").setMessage("¿Eliminar este canal de la lista de trabajo?").setPositiveButton("Eliminar"){_,_->channels.remove(ch);saveState(true);render();statusDetail.text="Canal eliminado"}.setNegativeButton("Cancelar",null).show()});channelArea.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})} private fun section(s:String)=txt(s,11,mint,true).apply{setPadding(0,dp(22),0,dp(8))}
+ private fun performanceLabel(ch:Channel):String=when{
+  ch.check=="Online"&&ch.latencyMs in 0..500->"Rendimiento alto"
+  ch.check=="Online"&&ch.latencyMs in 501..1500->"Rendimiento medio"
+  ch.check=="Online"&&ch.latencyMs>1500->"Rendimiento bajo"
+  ch.check=="Offline"->"Sin respuesta (offline)"
+  ch.check=="No compatible"->"Formato no compatible"
+  else->"Rendimiento pendiente"
+ }
+ private fun card(ch:Channel){val box=LinearLayout(this).apply{orientation=1;setPadding(dp(10),dp(9),dp(10),dp(9));setBackgroundColor(panel)};box.addView(txt(ch.name,14,Color.WHITE,true));box.addView(txt(ch.category+" • "+ch.language,12,mint,false));val latency=if(ch.latencyMs>=0)" • "+ch.latencyMs+" ms"else"";val grade=performanceLabel(ch);val gradeColor=if(grade=="Rendimiento alto")mint else if(grade=="Rendimiento medio")Color.rgb(255,205,90)else muted;box.addView(txt(ch.check+latency+" • "+grade,12,gradeColor,true));box.addView(txt(ch.url,10,muted,false));box.addView(button("✕ Eliminar este canal"){AlertDialog.Builder(this).setTitle("Eliminar canal").setMessage("¿Eliminar este canal de la lista de trabajo?").setPositiveButton("Eliminar"){_,_->channels.remove(ch);saveState(true);render();statusDetail.text="Canal eliminado"}.setNegativeButton("Cancelar",null).show()});channelArea.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})} private fun section(s:String)=txt(s,11,mint,true).apply{setPadding(0,dp(22),0,dp(8))}
  private fun txt(s:String,size:Int,color:Int,bold:Boolean)=TextView(this).apply{text=s;textSize=size.toFloat();setTextColor(color);if(bold)typeface=Typeface.DEFAULT_BOLD}
  private fun button(s:String,action:()->Unit)=Button(this).apply{text=s;textSize=14f;isAllCaps=false;setTextColor(Color.WHITE);setBackgroundColor(panel);gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(8),dp(12),dp(8));layoutParams=LinearLayout.LayoutParams(-1,dp(52)).apply{topMargin=dp(7)};setOnClickListener{action()}}
  private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_LONG).show()
