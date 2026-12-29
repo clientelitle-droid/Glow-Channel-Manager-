@@ -27,7 +27,7 @@ data class Channel(
 
 class MainActivity:Activity(){
  private val bg=Color.rgb(9,13,24); private val panel=Color.rgb(17,25,42); private val mint=Color.rgb(66,245,197); private val muted=Color.rgb(151,166,190)
- private val channels= mutableListOf<Channel>(); private val pool=Executors.newFixedThreadPool(8); private val io=Executors.newSingleThreadExecutor(); private val saveVersion=AtomicInteger(0)
+ private val channels= mutableListOf<Channel>(); private val pool=Executors.newFixedThreadPool(12); private val io=Executors.newSingleThreadExecutor(); private val saveVersion=AtomicInteger(0)
  private lateinit var statusTitle:TextView; private lateinit var statusDetail:TextView; private lateinit var channelArea:LinearLayout; private lateinit var searchBox:EditText; private lateinit var verifyButton:Button
  @Volatile private var running=false; private var generation=0; private var expandedCategory:String?=null; private val picker=4101; private val exportPicker=4102
  private val prefs by lazy { getSharedPreferences("glow_channel_manager_state", MODE_PRIVATE) }
@@ -50,7 +50,7 @@ class MainActivity:Activity(){
   root.addView(button("✓ Limpiar duplicados y priorizar canales online"){cleanDuplicates()})
   root.addView(section("CANALES"));searchBox=EditText(this).apply{hint="Buscar nombre, categoría, idioma o estado";setHintTextColor(muted);setTextColor(Color.WHITE);textSize=14f;setSingleLine(true);setPadding(dp(12),dp(8),dp(12),dp(8));setBackgroundColor(panel);addTextChangedListener(object:android.text.TextWatcher{override fun beforeTextChanged(s:CharSequence?,st:Int,c:Int,a:Int){};override fun onTextChanged(s:CharSequence?,st:Int,b:Int,c:Int){render()};override fun afterTextChanged(s:android.text.Editable?){}})}
   root.addView(searchBox,LinearLayout.LayoutParams(-1,dp(48)));channelArea=LinearLayout(this).apply{orientation=1};root.addView(channelArea)
-  root.addView(section("QUÉ COMPRUEBA"));root.addView(txt("Online = respuesta HTTP 2xx/3xx; no confirma imagen ni sonido. Rendimiento según respuesta: alto ≤500 ms, medio 501–1500 ms, bajo >1500 ms. Offline se vuelve a comprobar para reducir falsos negativos. RTMP/RTSP se marcan no compatibles. Los nombres repetidos se muestran aunque tengan URL distinta; solo se limpian copias exactas. No se elimina ningún canal automáticamente.",13,muted,false))
+  root.addView(section("QUÉ COMPRUEBA"));root.addView(txt("Disponible = se recibieron bytes del flujo o de un segmento HLS. Offline = dirección inexistente (404/410) o DNS. Bloqueado = HTTP 403/HTML de acceso. Requiere acceso = HTTP 401. Error temporal = timeout, SSL o servidor 5xx; se reintenta una vez. Las listas HLS se validan y se prueba su primer segmento. RTMP/RTSP no se comprueban. Rendimiento alto ≤500 ms, medio 501–1500 ms, bajo >1500 ms.",13,muted,false))
   render();return ScrollView(this).apply{isFillViewport=true;setBackgroundColor(bg);addView(root)}
  }
  private fun exportM3u(){if(channels.isEmpty()){toast("No hay canales para exportar");return};val i=Intent(Intent.ACTION_CREATE_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="application/x-mpegURL";putExtra(Intent.EXTRA_TITLE,"Glow-Lista-editada.m3u8")};startActivityForResult(i,exportPicker)}
@@ -125,7 +125,7 @@ class MainActivity:Activity(){
   if(pending.isEmpty()){running=false;stopService(Intent(this,ScanForegroundService::class.java));verifyButton.isEnabled=true;verifyButton.text="↻ Volver a verificar";return}
   verifyButton.isEnabled=false;verifyButton.text="Verificando…"
   statusTitle.text="Verificando "+channels.count{it.check=="Online"||it.check=="Offline"||it.check=="No compatible"}+" / "+channels.size
-  statusDetail.text="8 conexiones paralelas • tiempos de espera optimizados"
+  statusDetail.text="12 conexiones paralelas • comprobación de contenido y reintento selectivo"
   saveState(true);render()
   startScanWorkers(token,pending)
  }
@@ -155,15 +155,17 @@ class MainActivity:Activity(){
       if(done%24==0||done==targets.size){
        val on=targets.count{it.check=="Online"}
        val off=targets.count{it.check=="Offline"}
+       val temp=targets.count{it.check=="Error temporal"}
+       val blocked=targets.count{it.check=="Bloqueado"||it.check=="Requiere acceso"}
        val na=targets.count{it.check=="No compatible"}
        statusTitle.text=if(pass==1)"Primera comprobación: $done / ${targets.size}" else "Recomprobación final: $done / ${targets.size}"
-       statusDetail.text="Online: $on • Offline: $off • No compatibles: $na"
+       statusDetail.text="Online: $on • Offline: $off • Temporales: $temp • Bloqueados/acceso: $blocked • No compatibles: $na"
        saveState(true)
        render()
       }
       if(done==targets.size){
        if(pass==1){
-        val retry=targets.filter{it.check=="Online"||it.check=="Offline"}
+        val retry=targets.filter{it.check=="Error temporal"}
         val rejected=targets.size-retry.size
         if(retry.isEmpty())finishVerification(token,rejected)
         else{
@@ -185,6 +187,9 @@ class MainActivity:Activity(){
   if(token!=generation)return
   val online=channels.count{it.check=="Online"}
   val offline=channels.count{it.check=="Offline"}
+  val temporary=channels.count{it.check=="Error temporal"}
+  val blocked=channels.count{it.check=="Bloqueado"}
+  val auth=channels.count{it.check=="Requiere acceso"}
   val unsupported=channels.count{it.check=="No compatible"}
   running=false
   stopService(Intent(this,ScanForegroundService::class.java))
@@ -194,13 +199,90 @@ class MainActivity:Activity(){
   val high=channels.count{it.check=="Online"&&it.latencyMs in 0..500}
   val medium=channels.count{it.check=="Online"&&it.latencyMs in 501..1500}
   val low=channels.count{it.check=="Online"&&it.latencyMs>1500}
-  statusDetail.text="$online online • $offline offline • $unsupported no compatibles • Rendimiento: $high alto / $medium medio / $low bajo. No se eliminó ningún canal."
+  statusDetail.text="$online disponibles • $offline offline • $blocked bloqueados • $auth requieren acceso • $temporary errores temporales • $unsupported no compatibles • Rendimiento: $high alto / $medium medio / $low bajo."
   saveState()
   render()
-  toast("Escaneo terminado: $online online, $offline offline. La lista se conservó completa.")
+  toast("Escaneo terminado: $online disponibles, $offline offline, $temporary temporales. La lista se conservó completa.")
  }
- private fun probe(address:String):Pair<String,Long>{if(!address.startsWith("http://",true)&&!address.startsWith("https://",true))return Pair("No compatible",-1)
-  var c:HttpURLConnection?=null;val start=System.nanoTime();return try{c=URL(address).openConnection() as HttpURLConnection;c.requestMethod="GET";c.connectTimeout=2800;c.readTimeout=2800;c.instanceFollowRedirects=true;c.useCaches=false;c.setRequestProperty("Range","bytes=0-0");c.setRequestProperty("Accept-Encoding","identity");c.setRequestProperty("User-Agent","GlowChannelManager/0.4");val code=c.responseCode;val ms=(System.nanoTime()-start)/1_000_000;if(code in 200..399)Pair("Online",ms)else Pair("Offline",ms)}catch(_:Exception){Pair("Offline",(System.nanoTime()-start)/1_000_000)}finally{c?.disconnect()}
+ private fun elapsedMs(start:Long)=(System.nanoTime()-start)/1_000_000
+ private fun httpFailure(code:Int):String=when(code){
+  401->"Requiere acceso"
+  403->"Bloqueado"
+  404,410->"Offline"
+  408,425,429->"Error temporal"
+  in 500..599->"Error temporal"
+  else->"Offline"
+ }
+ private fun probe(address:String):Pair<String,Long>{
+  if(!address.startsWith("http://",true)&&!address.startsWith("https://",true))return Pair("No compatible",-1)
+  return probeHttp(address,0)
+ }
+ private fun probeHttp(address:String,depth:Int):Pair<String,Long>{
+  val start=System.nanoTime();var connection:HttpURLConnection?=null
+  return try{
+   connection=URL(address).openConnection() as HttpURLConnection
+   connection.requestMethod="GET";connection.connectTimeout=3500;connection.readTimeout=3000
+   connection.instanceFollowRedirects=true;connection.useCaches=false
+   connection.setRequestProperty("Range","bytes=0-8191")
+   connection.setRequestProperty("Accept","*/*")
+   connection.setRequestProperty("Accept-Encoding","identity")
+   connection.setRequestProperty("User-Agent","VLC/3.0 GlowChannelManager/0.6")
+   val code=connection.responseCode
+   if(code !in 200..299)Pair(httpFailure(code),elapsedMs(start))
+   else{
+    val contentType=connection.contentType?.lowercase(Locale.ROOT)?: ""
+    val buffer=ByteArray(8192)
+    val count=connection.inputStream.use{it.read(buffer)}
+    if(count<=0)Pair("Error temporal",elapsedMs(start))
+    else{
+     val body=String(buffer,0,count,Charsets.UTF_8).trimStart('\uFEFF',' ','\n','\r','\t')
+     when{
+      contentType.contains("text/html")&&!body.startsWith("#EXTM3U",true)->Pair("Bloqueado",elapsedMs(start))
+      body.startsWith("#EXTM3U",true)->{
+       val firstUri=body.lineSequence().map{it.trim()}.firstOrNull{it.isNotEmpty()&&!it.startsWith("#")}
+       if(firstUri==null)Pair("Error temporal",elapsedMs(start))
+       else{
+        val child=URL(URL(address),firstUri).toString()
+        val childPath=child.substringBefore('?').substringBefore('#')
+        if(depth<2&&childPath.endsWith(".m3u8",true)){
+         val nested=probeHttp(child,depth+1)
+         Pair(nested.first,elapsedMs(start))
+        }else{
+         val segment=probeSegment(child)
+         Pair(segment.first,elapsedMs(start))
+        }
+       }
+      }
+      else->Pair("Online",elapsedMs(start))
+     }
+    }
+   }
+  }catch(_:java.net.SocketTimeoutException){Pair("Error temporal",elapsedMs(start))}
+   catch(_:java.net.UnknownHostException){Pair("Offline",elapsedMs(start))}
+   catch(_:javax.net.ssl.SSLException){Pair("Error temporal",elapsedMs(start))}
+   catch(_:Exception){Pair("Error temporal",elapsedMs(start))}
+  }finally{connection?.disconnect()}
+ }
+ private fun probeSegment(address:String):Pair<String,Long>{
+  val start=System.nanoTime();var connection:HttpURLConnection?=null
+  return try{
+   connection=URL(address).openConnection() as HttpURLConnection
+   connection.requestMethod="GET";connection.connectTimeout=3500;connection.readTimeout=3000
+   connection.instanceFollowRedirects=true;connection.useCaches=false
+   connection.setRequestProperty("Range","bytes=0-0")
+   connection.setRequestProperty("Accept","*/*")
+   connection.setRequestProperty("User-Agent","VLC/3.0 GlowChannelManager/0.6")
+   val code=connection.responseCode
+   if(code !in 200..299)Pair(httpFailure(code),elapsedMs(start))
+   else{
+    val first=connection.inputStream.use{it.read()}
+    if(first>=0)Pair("Online",elapsedMs(start))else Pair("Error temporal",elapsedMs(start))
+   }
+  }catch(_:java.net.SocketTimeoutException){Pair("Error temporal",elapsedMs(start))}
+   catch(_:java.net.UnknownHostException){Pair("Offline",elapsedMs(start))}
+   catch(_:javax.net.ssl.SSLException){Pair("Error temporal",elapsedMs(start))}
+   catch(_:Exception){Pair("Error temporal",elapsedMs(start))}
+  finally{connection?.disconnect()}
  }
  private fun normalizedName(value:String):String=java.text.Normalizer.normalize(value.trim().lowercase(Locale.ROOT),java.text.Normalizer.Form.NFD)
   .replace(Regex("\\p{Mn}+"),"").replace(Regex("[^a-z0-9]+")," ").trim().replace(Regex("\\s+")," ")
@@ -258,7 +340,10 @@ class MainActivity:Activity(){
   ch.check=="Online"&&ch.latencyMs in 0..500->"Rendimiento alto"
   ch.check=="Online"&&ch.latencyMs in 501..1500->"Rendimiento medio"
   ch.check=="Online"&&ch.latencyMs>1500->"Rendimiento bajo"
-  ch.check=="Offline"->"Sin respuesta (offline)"
+  ch.check=="Offline"->"Offline (404 o dirección inexistente)"
+  ch.check=="Bloqueado"->"Bloqueado por el servidor"
+  ch.check=="Requiere acceso"->"Requiere usuario/clave"
+  ch.check=="Error temporal"->"Error temporal / timeout"
   ch.check=="No compatible"->"Formato no compatible"
   else->"Rendimiento pendiente"
  }
