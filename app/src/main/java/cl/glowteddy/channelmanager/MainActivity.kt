@@ -261,7 +261,7 @@ class MainActivity:Activity(){
    catch(_:java.net.UnknownHostException){Pair("Offline",elapsedMs(start))}
    catch(_:javax.net.ssl.SSLException){Pair("Error temporal",elapsedMs(start))}
    catch(_:Exception){Pair("Error temporal",elapsedMs(start))}
-  }finally{connection?.disconnect()}
+  finally{connection?.disconnect()}
  }
  private fun probeSegment(address:String):Pair<String,Long>{
   val start=System.nanoTime();var connection:HttpURLConnection?=null
