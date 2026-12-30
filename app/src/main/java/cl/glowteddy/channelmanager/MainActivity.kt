@@ -247,7 +247,7 @@ class MainActivity:Activity(){
     val count=connection.inputStream.use{it.read(buffer)}
     if(count<=0)Pair("Offline",elapsedMs(start))
     else{
-     val body=String(buffer,0,count,Charsets.UTF_8).trimStart('\uFEFF',' ','\\n','\\r','\\t')
+     val body=String(buffer,0,count,Charsets.UTF_8).trimStart('\uFEFF',' ','\n','\r','\t')
      when{
       contentType.contains("text/html")&&!body.startsWith("#EXTM3U",true)&&!body.startsWith("<MPD",true)->Pair("Bloqueado",elapsedMs(start))
       body.startsWith("#EXTM3U",true)->{
