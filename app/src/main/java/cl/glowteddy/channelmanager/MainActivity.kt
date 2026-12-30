@@ -43,6 +43,7 @@ class MainActivity:Activity(){
   panelBox.addView(txt("ESTADO DE LA LISTA",11,mint,true));statusTitle=txt("Listo para importar",18,Color.WHITE,true);statusDetail=txt("Importa una lista M3U/M3U8.",13,muted,false);panelBox.addView(statusTitle);panelBox.addView(statusDetail);root.addView(panelBox,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(18)})
   root.addView(section("HERRAMIENTAS"));root.addView(button("＋ Importar M3U / M3U8"){pick()})
   root.addView(button("↧ Guardar nueva lista M3U8"){exportM3u()})
+  root.addView(button("✓ Exportar solo canales disponibles"){exportOnlineM3u()})
   verifyButton=button("◎ Verificar online / offline"){verify()};verifyButton.isEnabled=channels.isNotEmpty();root.addView(verifyButton)
   root.addView(button("▦ Clasificar y editar categorías"){editCategories()})
   root.addView(button("✦ Auto-organizar categorías"){autoOrganizeCategories()})
@@ -53,11 +54,21 @@ class MainActivity:Activity(){
   root.addView(section("QUÉ COMPRUEBA"));root.addView(txt("Disponible = se recibieron bytes del flujo o de un segmento HLS. Offline = dirección inexistente (404/410) o DNS. Bloqueado = HTTP 403/HTML de acceso. Requiere acceso = HTTP 401. Error temporal = timeout, SSL o servidor 5xx; se reintenta una vez. Las listas HLS se validan y se prueba su primer segmento. RTMP/RTSP no se comprueban. Rendimiento alto ≤500 ms, medio 501–1500 ms, bajo >1500 ms.",13,muted,false))
   render();return ScrollView(this).apply{isFillViewport=true;setBackgroundColor(bg);addView(root)}
  }
+ private fun exportOnlineM3u(){
+  val online=channels.filter{it.check=="Online"}
+  if(online.isEmpty()){toast("No hay canales confirmados Online. Primero ejecuta la verificación.");return}
+  AlertDialog.Builder(this).setTitle("Crear lista limpia")
+   .setMessage("Se exportarán únicamente ${online.size} fuentes marcadas Online. La lista de trabajo original no se modificará. Las fuentes temporales, bloqueadas y no comprobadas quedarán fuera.")
+   .setPositiveButton("Exportar"){_,_->
+    val i=Intent(Intent.ACTION_CREATE_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="application/x-mpegURL";putExtra(Intent.EXTRA_TITLE,"Glow-Lista-Solo-Online.m3u8")}
+    startActivityForResult(i,exportPicker+10)
+   }.setNegativeButton("Cancelar",null).show()
+ }
  private fun exportM3u(){if(channels.isEmpty()){toast("No hay canales para exportar");return};val i=Intent(Intent.ACTION_CREATE_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="application/x-mpegURL";putExtra(Intent.EXTRA_TITLE,"Glow-Lista-editada.m3u8")};startActivityForResult(i,exportPicker)}
  private fun pick(){val i=Intent(Intent.ACTION_OPEN_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="*/*";putExtra(Intent.EXTRA_MIME_TYPES,arrayOf("audio/x-mpegurl","application/vnd.apple.mpegurl","text/plain","application/octet-stream"))};startActivityForResult(i,picker)}
  @Deprecated("Document picker callback")
  override fun onActivityResult(req:Int,res:Int,data:Intent?){super.onActivityResult(req,res,data);if(res!=RESULT_OK)return;val uri=data?.data?:return
-  if(req==exportPicker){val snapshot=channels.map{it.copy()};io.execute{try{contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use{w->w.write("#EXTM3U\n");snapshot.forEach{c->val n=c.name.replace("\""," ");val cat=c.category.replace("\""," ");val lang=c.language.replace("\""," ");val languageAttr=if(lang.isNotBlank())" tvg-language=\"$lang\"" else "";w.write("#EXTINF:-1 tvg-name=\"$n\"$languageAttr group-title=\"$cat\",$n\n");w.write(c.url+"\n")}};runOnUiThread{toast("Nueva lista M3U8 guardada ("+snapshot.size+" canales)")}}catch(e:Exception){runOnUiThread{toast("Error al guardar M3U8: "+(e.localizedMessage?:"sin detalles"))}}};return}
+  if(req==exportPicker||req==exportPicker+10){val snapshot=if(req==exportPicker+10)channels.filter{it.check=="Online"}.map{it.copy()}else channels.map{it.copy()};io.execute{try{contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use{w->w.write("#EXTM3U\n");snapshot.forEach{c->val n=c.name.replace("\""," ");val cat=c.category.replace("\""," ");val lang=c.language.replace("\""," ");val languageAttr=if(lang.isNotBlank())" tvg-language=\"$lang\"" else "";w.write("#EXTINF:-1 tvg-name=\"$n\"$languageAttr group-title=\"$cat\",$n\n");w.write(c.url+"\n")}};runOnUiThread{toast("Nueva lista M3U8 guardada ("+snapshot.size+" canales)")}}catch(e:Exception){runOnUiThread{toast("Error al guardar M3U8: "+(e.localizedMessage?:"sin detalles"))}}};return}
   if(req!=picker)return
   try{generation++;running=false;verifyButton.isEnabled=false;verifyButton.text="Importando…";statusTitle.text="Leyendo lista M3U";statusDetail.text="Procesando sin bloquear la pantalla…";io.execute{try{val parsed=contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use{parse(it)}?:emptyList();runOnUiThread{channels.clear();channels.addAll(parsed);saveState(true);statusTitle.text=channels.size.toString()+" canales cargados";statusDetail.text=channels.map{it.category}.distinct().size.toString()+" categorías detectadas";searchBox.setText("");verifyButton.isEnabled=channels.isNotEmpty();verifyButton.text="◎ Verificar online / offline";render();toast("Lista importada y guardada")}}catch(e:Exception){runOnUiThread{verifyButton.isEnabled=channels.isNotEmpty();verifyButton.text="◎ Verificar online / offline";toast("Error al leer: "+(e.localizedMessage?:"archivo no válido"))}}}}catch(e:Exception){verifyButton.isEnabled=channels.isNotEmpty();toast("No se pudo iniciar la importación")}
  }
@@ -222,44 +233,50 @@ class MainActivity:Activity(){
   val start=System.nanoTime();var connection:HttpURLConnection?=null
   return try{
    connection=URL(address).openConnection() as HttpURLConnection
-   connection.requestMethod="GET";connection.connectTimeout=3500;connection.readTimeout=3000
+   connection.requestMethod="GET";connection.connectTimeout=5000;connection.readTimeout=4500
    connection.instanceFollowRedirects=true;connection.useCaches=false
-   connection.setRequestProperty("Range","bytes=0-8191")
+   connection.setRequestProperty("Range","bytes=0-65535")
    connection.setRequestProperty("Accept","*/*")
    connection.setRequestProperty("Accept-Encoding","identity")
-   connection.setRequestProperty("User-Agent","VLC/3.0 GlowChannelManager/0.6")
+   connection.setRequestProperty("User-Agent","VLC/3.0 GlowChannelManager/0.7")
    val code=connection.responseCode
    if(code !in 200..299)Pair(httpFailure(code),elapsedMs(start))
    else{
-    val contentType=connection.contentType?.lowercase(Locale.ROOT)?: ""
-    val buffer=ByteArray(8192)
+    val contentType=connection.contentType?.lowercase(Locale.ROOT)?:""
+    val buffer=ByteArray(65536)
     val count=connection.inputStream.use{it.read(buffer)}
-    if(count<=0)Pair("Error temporal",elapsedMs(start))
+    if(count<=0)Pair("Offline",elapsedMs(start))
     else{
-     val body=String(buffer,0,count,Charsets.UTF_8).trimStart('\uFEFF',' ','\n','\r','\t')
+     val body=String(buffer,0,count,Charsets.UTF_8).trimStart('\uFEFF',' ','\\n','\\r','\\t')
      when{
-      contentType.contains("text/html")&&!body.startsWith("#EXTM3U",true)->Pair("Bloqueado",elapsedMs(start))
+      contentType.contains("text/html")&&!body.startsWith("#EXTM3U",true)&&!body.startsWith("<MPD",true)->Pair("Bloqueado",elapsedMs(start))
       body.startsWith("#EXTM3U",true)->{
-       val firstUri=body.lineSequence().map{it.trim()}.firstOrNull{it.isNotEmpty()&&!it.startsWith("#")}
-       if(firstUri==null)Pair("Error temporal",elapsedMs(start))
+       val uris=body.lineSequence().map{it.trim()}.filter{it.isNotEmpty()&&!it.startsWith("#")}.take(3).toList()
+       if(uris.isEmpty())Pair("Offline",elapsedMs(start))
        else{
-        val child=URL(URL(address),firstUri).toString()
-        val childPath=child.substringBefore('?').substringBefore('#')
-        if(depth<2&&childPath.endsWith(".m3u8",true)){
-         val nested=probeHttp(child,depth+1)
-         Pair(nested.first,elapsedMs(start))
-        }else{
-         val segment=probeSegment(child)
-         Pair(segment.first,elapsedMs(start))
+        var best="Offline"
+        for(uri in uris){
+         val child=try{URL(URL(address),uri).toString()}catch(_:Exception){continue}
+         val path=child.substringBefore('?').substringBefore('#')
+         val result=if(depth<3&&path.endsWith(".m3u8",true))probeHttp(child,depth+1)else probeSegment(child)
+         if(result.first=="Online"){best="Online";break}
+         if(result.first=="Error temporal"||result.first=="Bloqueado"||result.first=="Requiere acceso")best=result.first
         }
+        Pair(best,elapsedMs(start))
        }
       }
+      body.startsWith("<MPD",true)||body.contains("<MPD",true)->{
+       val valid=body.contains("SegmentTemplate")||body.contains("SegmentList")||body.contains("SegmentBase")||body.contains("BaseURL")
+       Pair(if(valid)"Online" else "Offline",elapsedMs(start))
+      }
+      body.startsWith("<")||contentType.contains("text/html")->Pair("Bloqueado",elapsedMs(start))
       else->Pair("Online",elapsedMs(start))
      }
     }
    }
   }catch(_:java.net.SocketTimeoutException){Pair("Error temporal",elapsedMs(start))}
    catch(_:java.net.UnknownHostException){Pair("Offline",elapsedMs(start))}
+   catch(_:java.net.ConnectException){Pair("Offline",elapsedMs(start))}
    catch(_:javax.net.ssl.SSLException){Pair("Error temporal",elapsedMs(start))}
    catch(_:Exception){Pair("Error temporal",elapsedMs(start))}
   finally{connection?.disconnect()}
@@ -268,7 +285,7 @@ class MainActivity:Activity(){
   val start=System.nanoTime();var connection:HttpURLConnection?=null
   return try{
    connection=URL(address).openConnection() as HttpURLConnection
-   connection.requestMethod="GET";connection.connectTimeout=3500;connection.readTimeout=3000
+   connection.requestMethod="GET";connection.connectTimeout=5000;connection.readTimeout=4500
    connection.instanceFollowRedirects=true;connection.useCaches=false
    connection.setRequestProperty("Range","bytes=0-0")
    connection.setRequestProperty("Accept","*/*")
