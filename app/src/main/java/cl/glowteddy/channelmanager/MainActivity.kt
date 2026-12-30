@@ -380,7 +380,32 @@ class MainActivity:Activity(){
   ch.check=="No compatible"->"Formato no compatible"
   else->"Rendimiento pendiente"
  }
- private fun card(ch:Channel){val box=LinearLayout(this).apply{orientation=1;setPadding(dp(10),dp(9),dp(10),dp(9));setBackgroundColor(panel)};box.addView(txt(ch.name,14,Color.WHITE,true));box.addView(txt(ch.category+" • "+ch.language,12,mint,false));val latency=if(ch.latencyMs>=0)" • "+ch.latencyMs+" ms"else"";val grade=performanceLabel(ch);val gradeColor=if(grade=="Rendimiento alto")mint else if(grade=="Rendimiento medio")Color.rgb(255,205,90)else muted;box.addView(txt(ch.check+latency+" • "+grade,12,gradeColor,true));box.addView(txt(ch.url,10,muted,false));box.addView(button("✕ Eliminar este canal"){AlertDialog.Builder(this).setTitle("Eliminar canal").setMessage("¿Eliminar este canal de la lista de trabajo?").setPositiveButton("Eliminar"){_,_->channels.remove(ch);saveState(true);render();statusDetail.text="Canal eliminado"}.setNegativeButton("Cancelar",null).show()});channelArea.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})} private fun section(s:String)=txt(s,11,mint,true).apply{setPadding(0,dp(22),0,dp(8))}
+ private fun statusColor(status:String):Int=when(status){
+  "Online"->Color.rgb(46,204,113)
+  "Offline"->Color.rgb(239,68,68)
+  "Error temporal"->Color.rgb(250,204,21)
+  "No compatible"->Color.rgb(156,163,175)
+  "Bloqueado"->Color.rgb(249,115,22)
+  "Requiere acceso"->Color.rgb(249,115,22)
+  else->muted
+ }
+ private fun card(ch:Channel){
+  val box=LinearLayout(this).apply{orientation=1;setPadding(dp(10),dp(9),dp(10),dp(9));setBackgroundColor(panel)}
+  box.addView(txt(ch.name,14,Color.WHITE,true))
+  box.addView(txt(ch.category+" • "+ch.language,12,mint,false))
+  val statusRow=LinearLayout(this).apply{orientation=0;gravity=Gravity.CENTER_VERTICAL}
+  val dot=TextView(this).apply{text="●";textSize=13f;setTextColor(statusColor(ch.check));setPadding(0,0,dp(7),0)}
+  val latency=if(ch.latencyMs>=0)" • "+ch.latencyMs+" ms"else""
+  val grade=performanceLabel(ch)
+  val gradeColor=if(grade=="Rendimiento alto")mint else if(grade=="Rendimiento medio")Color.rgb(255,205,90)else muted
+  statusRow.addView(dot)
+  statusRow.addView(txt(ch.check+latency+" • "+grade,12,gradeColor,true))
+  box.addView(statusRow)
+  box.addView(txt(ch.url,10,muted,false))
+  box.addView(button("✕ Eliminar este canal"){AlertDialog.Builder(this).setTitle("Eliminar canal").setMessage("¿Eliminar este canal de la lista de trabajo?").setPositiveButton("Eliminar"){_,_->channels.remove(ch);saveState(true);render();statusDetail.text="Canal eliminado"}.setNegativeButton("Cancelar",null).show()})
+  channelArea.addView(box,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})
+ }
+ private fun section(s:String)=txt(s,11,mint,true).apply{setPadding(0,dp(22),0,dp(8))}
  private fun txt(s:String,size:Int,color:Int,bold:Boolean)=TextView(this).apply{text=s;textSize=size.toFloat();setTextColor(color);if(bold)typeface=Typeface.DEFAULT_BOLD}
  private fun button(s:String,action:()->Unit)=Button(this).apply{text=s;textSize=14f;isAllCaps=false;setTextColor(Color.WHITE);setBackgroundColor(panel);gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(8),dp(12),dp(8));layoutParams=LinearLayout.LayoutParams(-1,dp(52)).apply{topMargin=dp(7)};setOnClickListener{action()}}
  private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_LONG).show()
