@@ -9,8 +9,8 @@ android {
         applicationId = "cl.glowteddy.channelmanager"
         minSdk = 21
         targetSdk = 28
-        versionCode = 7
-        versionName = "0.6.1"
+        versionCode = 8
+        versionName = "0.7.0"
     }
     buildTypes {
         debug { applicationIdSuffix = ".debug"; versionNameSuffix = "-debug" }
